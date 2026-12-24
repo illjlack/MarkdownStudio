@@ -115,6 +115,13 @@ test('real native handlers through preload: tree, multi-tab conflicts, asset Sav
   await until(()=>host.window&&host.handler('openFile'));
   const n=host.native;
   assert.equal(Object.isFrozen(n),true);
+  // The persistent preference is an enum in the isolated profile and not a
+  // general path-writing API. Unauthorized IPC remains rejected.
+  assert.equal(await n.getViewMode(),null);
+  await assert.rejects(n.setViewMode({path:a,view:'reading'}),/无效/);
+  assert.equal(await n.setViewMode('reading'),true);
+  assert.equal(await n.getViewMode(),'reading');
+  await assert.rejects(host.handler('setViewMode')({sender:{},senderFrame:{url:'evil'}},'live'),/不允许/);
   await assert.rejects(host.handler('openFolder')({sender:{},senderFrame:{url:'evil'}}),/不允许/);
   assert.deepEqual(await n.drainExternalOpen(),[], 'development startup cannot authorize command-line files');
   host.setResponse(2);
@@ -234,7 +241,16 @@ test('real native handlers through preload: tree, multi-tab conflicts, asset Sav
   // Native menu sends only the action name.
   let action; const unlisten=n.onMenuAction(x=>{action=x;});
   host.menu[0].submenu.find(item=>item.label==='关闭标签页').click();
-  assert.equal(action,'closeTab'); unlisten();
+  assert.equal(action,'closeTab');
+  for(const [group,label,expected] of [
+    ['文件','最近文件…','recent'],['格式','粗体','formatBold'],
+    ['格式','插入图片…','insertImage'],['视图','文件','showFiles'],
+    ['视图','即时编辑','live']
+  ]){
+    host.menu.find(item=>item.label===group).submenu.find(item=>item.label===label).click();
+    assert.equal(action,expected);
+  }
+  unlisten();
   // Current dirty tabs are all confirmed on close; unrelated deferred draft
   // is never erased by the aggregate user's cancellation/discard.
   const c=blank('C','未保存 C');

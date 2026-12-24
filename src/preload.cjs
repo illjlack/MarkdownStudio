@@ -5,11 +5,17 @@ const channel = (name) => 'markdown-studio:' + name;
 const invoke = (name, args) => ipcRenderer.invoke(channel(name), args);
 const menuActions = new Set([
   'new', 'open', 'openFolder', 'closeTab', 'save', 'saveAs', 'undo', 'redo', 'find',
-  'exportHtml', 'exportPdf', 'editor', 'split', 'reading', 'live'
+  'exportHtml', 'exportPdf', 'editor', 'split', 'reading', 'live', 'recent',
+  'showFormat', 'toggleSidebar', 'showFiles', 'showOutline',
+  'formatHeading', 'formatBold', 'formatItalic', 'formatList', 'formatQuote',
+  'formatLink', 'formatCode', 'formatTable', 'formatMermaid', 'formatMath',
+  'insertImage', 'insertVideo', 'insertAttachment'
 ]);
 
 contextBridge.exposeInMainWorld('markdownNative', Object.freeze({
   openFile: () => invoke('openFile'),
+  getViewMode: () => invoke('getViewMode'),
+  setViewMode: (mode) => invoke('setViewMode', mode),
   drainExternalOpen: () => invoke('drainExternalOpen'),
   onCloseProbe: (callback) => {
     if (typeof callback !== 'function') return () => {};

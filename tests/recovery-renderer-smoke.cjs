@@ -1,4 +1,5 @@
 'use strict';
+const {clickControl}=require('./ui-controls.cjs');
 // P1 renderer/native session-layer integration in a fresh headless browser:
 // real SessionState/file-utils, but explicit mocked dialog choices + IPC bridge.
 // Synthetic data only; never access a real userData directory or user document.
@@ -97,6 +98,7 @@ async function session(choice, selected=a){
   page.on('request',r=>{if(/^https?:/i.test(r.url()))remote.push(r.url());});
   await page.goto(pathToFileURL(path.join(root,'dist/index.html')).href);
   await page.waitForFunction(()=>window.__qaRecoverDone&&!!document.querySelector('.cm-content[contenteditable=true]'),{},{timeout:20000});
+  await clickControl(page,'mode-split');
   q.page=page;
   current=q;p=page;
   return q;
@@ -104,7 +106,7 @@ async function session(choice, selected=a){
 async function closeSession(){await current.context.close();current=null;p=null;}
 async function openSelected(filename,text){
   current.selected=filename;
-  await p.getByTestId('open').click();
+  await clickControl(p,'open');
   await p.waitForFunction(name=>document.querySelector('#file-name')?.textContent===name,path.basename(filename));
   await waitReading(text);
 }
@@ -120,7 +122,7 @@ async function waitDraft(status){
   await p.waitForFunction(value=>document.querySelector('#draft-state')?.textContent.includes(value),status,{timeout:12000});
 }
 async function recentOpen(filename,needle){
-  await p.getByTestId('recent').click();
+  await clickControl(p,'recent');
   const name=path.basename(filename);
   await p.getByRole('button',{name,exact:true}).click();
   await p.waitForFunction(n=>document.querySelector('#file-name')?.textContent===n,name);
@@ -188,13 +190,13 @@ async function snap(name){await p.screenshot({path:path.join(s.outputDir,name)})
       assert.ok(await p.locator('#dirty-dot').isVisible());
       // Optional live editing is a view only: toggles must preserve dirty status/source.
       if(await p.getByTestId('mode-live').count()){
-        await p.getByTestId('mode-live').click();
+        await clickControl(p,'mode-live');
         await p.waitForFunction(()=>document.querySelector('#workspace')?.dataset.mode==='live');
-        await p.getByTestId('mode-split').click();
+        await clickControl(p,'mode-split');
       }
       assert.equal(current.active.path,null);
       await snap('04-restored-detached.png');
-      await p.getByTestId('save').click();
+      await clickControl(p,'save');
       await p.waitForFunction(name=>document.querySelector('#file-name')?.textContent===name,path.basename(target));
       await p.waitForFunction(()=>document.querySelector('#dirty-dot')?.hidden);
       // Draft clear is async, wait for actual persistent state, not UI only.

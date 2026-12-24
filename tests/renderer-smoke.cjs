@@ -1,4 +1,5 @@
 'use strict';
+const {clickControl}=require('./ui-controls.cjs');
 // Fallback Chromium-only QA of the *actual bundled renderer*, not Electron IPC.
 // Run when Electron binary is unavailable or to isolate renderer behaviour.
 const fs=require('node:fs');
@@ -58,7 +59,8 @@ async function saveScreenshot(name){await page.screenshot({path:path.join(s.outp
       page.on('pageerror',e=>errors.push(e.message));
       page.on('console',msg=>{if(msg.type()==='error')logs.push(msg.text());});
       await page.goto(pathToFileURL(path.join(root,'dist/index.html')).href);
-      await page.getByTestId('open').click();
+      await clickControl(page,'mode-split');
+      await clickControl(page,'open');
       await text('TAIL-VALID-2026');
     },true);
     await step('valid diagrams render, invalid diagram isolated, local image/KaTeX/tables present',async()=>{
@@ -83,7 +85,7 @@ async function saveScreenshot(name){await page.screenshot({path:path.join(s.outp
       return r;
     });
     await step('single reading mode and responsive diagram layout',async()=>{
-      await page.getByTestId('mode-reading').click();
+      await clickControl(page,'mode-reading');
       const results=[];
       for(const width of [1600,1366,920,780,640,390]){
         await page.setViewportSize({width,height:850});
@@ -91,7 +93,7 @@ async function saveScreenshot(name){await page.screenshot({path:path.join(s.outp
         const result=await page.evaluate(()=>{
           const h=document.documentElement;
           const r=document.querySelector('.reading-content');
-          const controls=[...document.querySelectorAll('.topbar [data-testid]')].map(e=>{
+          const controls=[...document.querySelectorAll('.statusbar > #outline-toggle,.shell-controls .chrome-popup > summary')].map(e=>{
             const b=e.getBoundingClientRect();
             const visible=b.width>0&&b.height>0&&getComputedStyle(e).visibility==='visible';
             const hit=document.elementFromPoint(b.left+b.width/2,b.top+b.height/2);
@@ -99,20 +101,21 @@ async function saveScreenshot(name){await page.screenshot({path:path.join(s.outp
           });
           return {viewport:innerWidth,pageWidth:h.scrollWidth,bodyWidth:document.body.scrollWidth,controls,
             readingWidth:Math.round(r.getBoundingClientRect().width),
-            overflow:[...document.querySelectorAll('.topbar,.topbar *, .docbar,.docbar *,.workspace,.outline-pane,.preview-pane')].filter(e=>e.getBoundingClientRect().right>innerWidth+2).map(e=>({tag:e.tagName,cls:e.className.toString(),right:Math.round(e.getBoundingClientRect().right),label:e.textContent.slice(0,80)})).slice(0,12),
+            overflow:[...document.querySelectorAll('.statusbar,.statusbar *,.workspace,.outline-pane,.preview-pane')].filter(e=>e.getBoundingClientRect().right>innerWidth+2).map(e=>({tag:e.tagName,cls:e.className.toString(),right:Math.round(e.getBoundingClientRect().right),label:e.textContent.slice(0,80)})).slice(0,12),
             diagrams:[...r.querySelectorAll('.diagram[data-diagram]')].map(x=>Math.round(x.getBoundingClientRect().right))};
         });
         await saveScreenshot('renderer-reading-'+width+'.png');
         assert.ok(result.pageWidth<=result.viewport+2,'horizontal overflow: '+JSON.stringify(result));
         assert.ok(result.bodyWidth<=result.viewport+2,'body overflow: '+JSON.stringify(result));
         assert.ok(result.diagrams.every(x=>x<=result.viewport+2),'diagram escapes window: '+JSON.stringify(result));
-        assert.ok(result.controls.every(c=>c.visible&&c.clickable&&c.left>=0&&c.right<=result.viewport+2),'topbar controls clipped or obscured: '+JSON.stringify(result.controls));
+        assert.ok(result.controls.every(c=>c.visible&&c.clickable&&c.left>=0&&c.right<=result.viewport+2),'statusbar controls clipped or obscured: '+JSON.stringify(result.controls));
         if(width===390&&await page.getByTestId('recent').count()){
-          await page.getByTestId('recent').click();
+          await clickControl(page,'recent');
           const recent=await page.locator('#recent-list').boundingBox();
           assert.ok(recent&&recent.x>=0&&recent.x+recent.width<=width+2&&recent.y>=0,'recent popup clipped in narrow window');
           await saveScreenshot('renderer-recent-390.png');
-          await page.getByTestId('recent').click();
+          await clickControl(page,'recent');
+          await page.getByTestId('file-menu-toggle').click();
         }
         results.push({...result,controls:result.controls.map(c=>({name:c.name,right:c.right,clickable:c.clickable}))});
       }
@@ -149,7 +152,7 @@ async function saveScreenshot(name){await page.screenshot({path:path.join(s.outp
       return {pngBytes:bytes.length,svgBytes:svg.length};
     });
     await step('rendered export contains offline CSS, Mermaid, local image and no active content',async()=>{
-      await page.getByTestId('export-html').click();
+      await clickControl(page,'export-html');
       await page.waitForFunction(()=>window.__qa.html!==null,{},{timeout:30000});
       const html=await page.evaluate(()=>window.__qa.html);
       assert.match(html,/<table\b/);
@@ -173,7 +176,7 @@ async function saveScreenshot(name){await page.screenshot({path:path.join(s.outp
       return {bytes:Buffer.byteLength(html)};
     });
     await step('actual editor input and undo/redo update preview; no native claim',async()=>{
-      await page.getByTestId('mode-split').click();
+      await clickControl(page,'mode-split');
       const cm=page.locator('.cm-content[contenteditable=true]').first();
       await cm.click();await page.keyboard.press('Control+End');
       await page.keyboard.insertText('\n\nQA-BROWSER-中文编辑');
@@ -182,7 +185,7 @@ async function saveScreenshot(name){await page.screenshot({path:path.join(s.outp
       await page.waitForFunction(()=>!document.querySelector('.reading-content')?.textContent.includes('QA-BROWSER-中文编辑'));
       await page.keyboard.press('Control+y');
       try{await text('QA-BROWSER-中文编辑',3000);}catch(_){await page.keyboard.press('Control+Shift+z');await text('QA-BROWSER-中文编辑');}
-      await page.getByTestId('save').click();
+      await clickControl(page,'save');
       await page.waitForFunction(()=>!!window.__qa.lastSaved);
       const payload=await page.evaluate(()=>window.__qa.lastSaved);
       assert.ok(payload.text.endsWith('QA-BROWSER-中文编辑'));

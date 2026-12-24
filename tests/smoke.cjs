@@ -1,4 +1,5 @@
 'use strict';
+const {clickControl}=require('./ui-controls.cjs');
 // Real Electron entry-point test. All files are synthetic and isolated in a new temp folder.
 // Run: node tests/smoke.cjs [--packed "path/to/Markdown Studio.exe"] [--skip-long]
 const assert = require('node:assert/strict');
@@ -69,37 +70,8 @@ async function waitFile(p, predicate, timeout=30000) {
   }
   throw new Error('File failed expected postcondition: '+path.basename(p)+' ('+(last?.length||0)+' bytes)');
 }
-function regularButton(id) {
-  return page.getByTestId(id);
-}
-async function action(id, {allowDisabled=false}={}) {
-  // The app/toolbars intentionally expose stable data-testid hooks; optional ID fallbacks
-  // make it easier to diagnose a renamed hook without fuzzy clicking unrelated UI.
-  const alternatives = {
-    open: ['open','open-file','btn-open'],
-    save: ['save','save-file','btn-save'],
-    'save-as':['save-as','saveAs','btn-save-as'],
-    'mode-editor':['mode-editor','mode-source','editor-mode'],
-    'mode-split':['mode-split','split-mode'],
-    'mode-reading':['mode-reading','mode-preview','reading-mode'],
-    'export-html':['export-html','exportHtml','btn-export-html'],
-    'export-pdf':['export-pdf','exportPdf','btn-export-pdf'],
-  }[id] || [id];
-  for(const name of alternatives) {
-    for(const candidate of [regularButton(name),page.locator('#'+name)]) {
-      const n=await candidate.count();
-      if (!n) continue;
-      for(let i=0;i<n;i++) {
-        const a=candidate.nth(i);
-        if (!(await a.isVisible())) continue;
-        if (allowDisabled && !(await a.isEnabled())) return false;
-        // Several app builds open a menu for export. Direct hook is the expected contract.
-        await a.click({timeout:8000});
-        return true;
-      }
-    }
-  }
-  throw new Error('Missing visible application action: '+id+'; add a data-testid hook');
+async function action(id,options={}) {
+  return clickControl(page,id,options);
 }
 async function openDoc(file, needle) {
   await setDialog({openPath:file});
@@ -236,7 +208,9 @@ async function main(){
     page.on('pageerror',e=>pageErrors.push(e.message));
     page.on('console',msg=>{if(msg.type()==='error')consoleErrors.push(msg.text());});
     // Preload bridge precedes renderer script; don't click visible HTML before the app binds events.
-    await page.waitForFunction(()=>!!window.markdownNative&&!!document.querySelector('.cm-content[contenteditable=true]')&&document.querySelector('.reading-content h1')?.textContent,{},{timeout:30000});
+    await page.waitForFunction(()=>!!window.markdownNative&&!!document.querySelector('.cm-content[contenteditable=true]'),{},{timeout:30000});
+    await action('mode-split');
+    await page.waitForFunction(()=>!!document.querySelector('.reading-content h1'),{},{timeout:30000});
     const profile=await app.evaluate(({app})=>app.getPath('userData'));
     assert.equal(path.resolve(profile).toLowerCase(),path.resolve(sandbox.profileDir).toLowerCase(),'isolated userData required');
     return {profile};

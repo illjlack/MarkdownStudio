@@ -4,6 +4,7 @@ import {renderMarkdown,disposeRenderedContent,parseMarkdownOutline} from './prev
 import {exportDocument} from './export.js';
 import {installDiagramTools} from './diagram-tools.js';
 import {createRecoveryCoordinator} from './session-recovery.js';
+import {installShellControls} from './shell.js';
 import {createTab, dirty, documentKey, destinationMatches, isWelcome, nativeTabState, MAX_TABS} from './workspace-state.js';
 
 const native=window.markdownNative;
@@ -15,7 +16,7 @@ const initialText=`# Markdown Studio
 
 ## 编辑与阅读
 
-使用上方的 **源码、双栏、阅读** 切换工作区。每次保存的都是 Markdown 原文。
+使用底部的视图菜单切换 **即时编辑、源码、双栏、阅读**。每次保存的都是 Markdown 原文。
 
 | 功能 | 说明 |
 | --- | --- |
@@ -47,14 +48,15 @@ console.log(title);
 const multiTabs=typeof native?.setOpenTabs==='function' && typeof native?.recoverDrafts==='function';
 let tabs=[], session=null;
 let mode='split', timer=null, revision=0, renderedRevision=-1, renderingRevision=-1, renderPromise=Promise.resolve(), busy=false, exportInProgress=false;
-let closeProbeLocked=false, liveExportSuspended=false;
+let closeProbeLocked=false, liveExportSuspended=false, viewSelectionEpoch=0;
 let nativeState=''; const tabElements=new Map();
 let externalReady=false, externalSignal=false, externalWaitingForIME=false, externalRetryCount=0;
 const externalQueue=[];
 let sidebarMode='outline', folder=null, selectedTreeKey=null; const expandedDirs=new Set();
 const mobileViewport=window.matchMedia('(max-width:760px)');
 
-function status(text,error=false){$('status').textContent=text;$('status').dataset.error=String(error)}
+function status(text,error=false){$('status').textContent=text;$('status').title=text;$('status').dataset.error=String(error)}
+const shell=installShellControls({native,onPreferenceError:()=>status('视图偏好未保存；当前编辑不受影响。',true),preserveEditorFocus:()=>editor.isTableCellEditing?.()||editor.isInputPending?.()});
 function humanError(error){return String(error?.message||error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')}
 function isDirty(tab=session){return dirty(tab)}
 function syncInteractionLock(){
@@ -62,7 +64,7 @@ function syncInteractionLock(){
   $('editor-pane').inert=locked;$('format-tools').inert=locked;
 }
 function paintDraft(){
-  $('draft-state').textContent=session?.draftStatus||'';
+  $('draft-state').textContent=session?.draftStatus||'';$('draft-state').title=session?.draftStatus||'';
   $('draft-state').dataset.error=String(!!session?.draftError);
 }
 function newTab(info,options={}){
@@ -220,7 +222,10 @@ function activate(tab,{focus=true,skipCapture=false}={}){
 }
 function initTab(){
   const t=newTab({text:initialText},{placeholder:true});
-  tabs=[t];session=t;editor.setText(t.text);mountTabs();updateState();void runRender(revision,{scroll:0});
+  tabs=[t];session=t;editor.setText(t.text);mountTabs();updateState();
+  const preferred=shell.savedViewMode();
+  if(preferred==='split')void runRender(revision,{scroll:0});
+  else setMode(preferred,{persist:false});
 }
 function runOutline(r=revision,{quiet=false}={}){
   if(r!==revision||!session)return;
@@ -506,7 +511,7 @@ function toggleSidebar(){
   else workspace.classList.toggle('outline-hidden');
   updateSidebarButton();
 }
-function setMode(m){
+function setMode(m,{persist=true}={}){
   if(!['editor','live','split','reading'].includes(m))return;
   if(closeProbeLocked)return;
   if(exportInProgress&&m!==mode){status('正在导出，请稍候。');return}
@@ -515,8 +520,9 @@ function setMode(m){
   if(wasVisible&&m!=='split'&&m!=='reading')session.previewScroll=previewScroll.scrollTop;
   mode=m;workspace.dataset.mode=m;workspace.classList.remove('mode-editor','mode-live','mode-split','mode-reading');workspace.classList.add('mode-'+m);
   document.querySelectorAll('[data-mode]').forEach(el=>{if(el.tagName==='BUTTON')el.setAttribute('aria-pressed',String(el.dataset.mode===m))});
-  const label=$('editor-label');label.replaceChildren(document.createTextNode(m==='live'?'LIVE EDIT':'MARKDOWN'));
-  const subtitle=document.createElement('span');subtitle.textContent=m==='live'?'即时编辑 · 复杂图表请切换双栏':'源文档';label.append(subtitle);
+  if(persist)viewSelectionEpoch++;
+  shell.updateViewMode(m,{persist});
+  const label=$('editor-label');label.replaceChildren(document.createTextNode('源码'),document.createElement('span'));
   if(wasVisible&&!previewVisible()){
     // Avoid an invisible second media tree competing with live widgets for the
     // shared resource budget. The outline is parsed from the same source.
@@ -526,7 +532,7 @@ function setMode(m){
     else if(renderedRevision!==revision)void runRender(revision);
   }else runOutline(revision);
   if(m!=='reading')editor.focus();
-  $('format-tools').querySelectorAll('button').forEach(b=>b.disabled=m==='reading');
+  $('format-tools').querySelectorAll('button').forEach(b=>b.disabled=m==='reading'&&b.dataset.action!=='find');
 }
 function escapeLabel(value){
   return String(value||'资源').replace(/[\r\n]/g,' ').replace(/[\\\[\]]/g,'\\$&');
@@ -661,15 +667,25 @@ async function exportFile(format){
       // candidate can be started by the user during this short operation.
       const restored=editor.setLiveEdit?.(true)!==false;
       syncInteractionLock();
-      if(restored){$('editor-label').querySelector('span').textContent='即时编辑 · 复杂图表请切换双栏';editor.focus();}
-      else {setMode('editor');status('已保留 Markdown 原文；请结束当前输入后切换即时模式。',true);}
+      if(restored){$('editor-label').querySelector('span').textContent='';editor.focus();}
+      else {setMode('editor',{persist:false});status('已保留 Markdown 原文；请结束当前输入后切换即时模式。',true);}
     }
   }
 }
+const formatKinds=['heading','bold','italic','list','quote','link','code','table','mermaid','math'];
+function applyFormat(kind){
+  if(!formatKinds.includes(kind)||closeProbeLocked||liveExportSuspended||blockTableTool())return;
+  if(mode==='reading'){status('请切换到编辑模式后使用格式工具。',true);return}
+  editor.insertMarkdown(kind);editor.focus();
+}
 const actions={
+  recent:()=>shell.open('file',{showRecent:true}),
+  showFormat:()=>{if(!blockTableTool())shell.open('format')},
+  toggleSidebar,showFiles:()=>{setSidebarMode('files');showSidebar()},showOutline:()=>{setSidebarMode('outline');showSidebar()},
+  ...Object.fromEntries(formatKinds.map(kind=>['format'+kind[0].toUpperCase()+kind.slice(1),()=>applyFormat(kind)])),
   new:newFile,open:openFile,save:()=>saveFile(false),saveAs:()=>saveFile(true),
   openFolder,refreshFolder,closeFolder,closeTab:()=>closeTab(session),
-  undo:()=>editor.undo(),redo:()=>editor.redo(),find:()=>{if(mode==='reading')setMode('split');editor.find()},
+  undo:()=>editor.undo(),redo:()=>editor.redo(),find:()=>{if(mode==='reading')setMode('split',{persist:false});editor.find()},
   insertImage:()=>insertAssets('image'),insertVideo:()=>insertAssets('video'),insertAttachment:()=>insertAssets('attachment'),
   exportHtml:()=>exportFile('html'),exportPdf:()=>exportFile('pdf'),
   editor:()=>setMode('editor'),live:()=>setMode('live'),split:()=>setMode('split'),reading:()=>setMode('reading')
@@ -705,7 +721,7 @@ document.addEventListener('click',e=>{
   if(el.dataset.action)void action(el.dataset.action);
   if(el.dataset.mode)setMode(el.dataset.mode);
   if(el.dataset.sidebarMode)setSidebarMode(el.dataset.sidebarMode);
-  if(el.dataset.format&&!closeProbeLocked&&!liveExportSuspended){editor.insertMarkdown(el.dataset.format);editor.focus()}
+  if(el.dataset.format)applyFormat(el.dataset.format)
 });
 $('outline-toggle').onclick=toggleSidebar;
 mobileViewport.addEventListener('change',()=>{workspace.classList.remove('sidebar-mobile-open');updateSidebarButton()});
@@ -859,7 +875,13 @@ async function initializeRecovery(){
     status(next.length>1?`已恢复 ${next.length} 个草稿；请核对后保存`:session.conflict?'已恢复草稿，原文件已变化，请另存为':'已恢复未保存草稿，请检查并保存');
   });
 }
-void initializeRecovery().finally(()=>{
+async function initializeView(){
+  if(!native?.getViewMode)return;
+  const preferred=await shell.readViewMode();
+  // A slow settings read must not steal a view the user chose while starting.
+  if(viewSelectionEpoch===0&&preferred!==mode&&!editor.isInputPending?.())setMode(preferred,{persist:false});
+}
+void initializeView().then(initializeRecovery).finally(()=>{
   externalReady=true;
   if(multiTabs&&native?.drainExternalOpen){externalSignal=true;void drainExternalOpen();}
 });

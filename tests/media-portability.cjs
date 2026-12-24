@@ -1,4 +1,5 @@
 'use strict';
+const {clickControl}=require('./ui-controls.cjs');
 // Actual app UI + production file/asset layer in Chromium, intercepted native dialogs.
 // Silent synthetic media only. Does NOT claim Electron IPC, OS clipboard or codec parity.
 const assert=require('node:assert/strict');
@@ -126,11 +127,12 @@ function recordForSaved(){assert.ok(activeRecord);return files.toFileInfo(active
       });
       page=await context.newPage();trace(page,'app');
       await page.goto(pathToFileURL(path.join(root,'dist/index.html')).href);
+      await clickControl(page,'mode-split');
       await page.waitForFunction(()=>!!document.querySelector('.cm-content[contenteditable=true]')&&!!document.querySelector('.reading-content h1'));
-      await page.getByTestId('open').click();
+      await clickControl(page,'open');
       await page.waitForFunction(name=>document.querySelector('#file-name')?.textContent===name,path.basename(s.file));
       for(const [id,n] of [['insert-image',1],['insert-video',2],['insert-attachment',3]]){
-        await selectEnd();await page.getByTestId(id).click();
+        await selectEnd();await clickControl(page,id);
         await waitImported(n);
       }
       await page.waitForFunction(()=>document.querySelector('.reading-content video')?.videoWidth===96&&document.querySelector('.reading-content .mds-attachment[href^="data:application/octet-stream"]'),{},{timeout:15000});
@@ -174,7 +176,7 @@ function recordForSaved(){assert.ok(activeRecord);return files.toFileInfo(active
       assert.ok(latestDraft&&importResults.every(x=>latestDraft.includes(x.path)),'capture actual canonical source from draft hook');
       const before=latestDraft, marker='LIVE-CANONICAL-EOF-2026';
       await page.setViewportSize({width:1366,height:1800});
-      await page.getByTestId('mode-live').click();
+      await clickControl(page,'mode-live');
       const cm=page.locator('.cm-content[contenteditable=true]').first();
       await cm.click();await page.keyboard.press('Control+Home');
       await page.waitForFunction(()=>document.querySelectorAll('.cm-live-rich-block').length>=2,{},{timeout:20000});
@@ -188,7 +190,7 @@ function recordForSaved(){assert.ok(activeRecord);return files.toFileInfo(active
       while(latestDraft!==before+'\n'+marker&&Date.now()<until)await new Promise(r=>setTimeout(r,70));
       assert.equal(latestDraft,before+'\n'+marker,'live edit must preserve canonical source and commit exact EOF change');
       assert.deepEqual(errors,[]);
-      await page.getByTestId('mode-split').click();await output(marker);
+      await clickControl(page,'mode-split');await output(marker);
       await page.setViewportSize({width:1366,height:850});
       assert.deepEqual(fs.readFileSync(s.file),original);
       return {beforeChars:before.length,afterChars:latestDraft.length};
@@ -207,7 +209,7 @@ function recordForSaved(){assert.ok(activeRecord);return files.toFileInfo(active
       const exportDir=fs.mkdtempSync(path.join(os.tmpdir(),'mds-media-export-relocated-'));
       outputHtml=path.join(exportDir,rel);fs.writeFileSync(outputHtml,exported,'utf8');
       // No active video/attachment content in PDF HTML. Native PDF shell remains separate.
-      await page.getByTestId('export-pdf').click();
+      await clickControl(page,'export-pdf');
       const pdfDeadline=Date.now()+20000;
       while(!pdfHtml&&Date.now()<pdfDeadline)await new Promise(r=>setTimeout(r,60));
       assert.ok(pdfHtml);
@@ -217,7 +219,7 @@ function recordForSaved(){assert.ok(activeRecord);return files.toFileInfo(active
       },pdfHtml);
       assert.equal(pdfDom.media,0);assert.ok(pdfDom.placeholders.length>=2);
       assert.ok(pdfDom.placeholders.some(x=>x.includes('视频'))&&pdfDom.placeholders.some(x=>x.includes('附件')));
-      await page.getByTestId('save-as').click();
+      await clickControl(page,'save-as');
       await page.waitForFunction(name=>document.querySelector('#file-name')?.textContent===name,path.basename(destDoc));
       await page.waitForFunction(()=>document.querySelector('#dirty-dot')?.hidden);
       assert.equal(saveAsCalls.length,1);
@@ -238,7 +240,7 @@ function recordForSaved(){assert.ok(activeRecord);return files.toFileInfo(active
       return {htmlBytes:Buffer.byteLength(exported),pdfPlaceholderCount:pdfDom.placeholders.length,previewHadNewestAtClick:atClick,savedBytes:fs.statSync(destDoc).size};
     });
     await step('unsafe media grammar is visibly blocked, no active elements or remote requests, incomplete HTML export refused',async()=>{
-      chosen=bad;await page.getByTestId('open').click();
+      chosen=bad;await clickControl(page,'open');
       await page.waitForFunction(name=>document.querySelector('#file-name')?.textContent===name,path.basename(bad));
       await output('安全尾部-2026');
       await page.waitForFunction(()=>document.querySelector('.reading-content [data-asset-status=unavailable]'));
@@ -250,7 +252,7 @@ function recordForSaved(){assert.ok(activeRecord);return files.toFileInfo(active
       });
       assert.equal(findings.video,0);assert.equal(findings.active,0);assert.equal(findings.bad,false);
       assert.ok(findings.invalid>=2,'malformed explicit media references show fallbacks');
-      const count=exportCalls.length;await page.getByTestId('export-html').click();
+      const count=exportCalls.length;await clickControl(page,'export-html');
       await page.waitForFunction(()=>document.querySelector('#status')?.dataset.error==='true'&&document.querySelector('#status')?.textContent.includes('无法生成完整离线 HTML'),{},{timeout:15000});
       assert.equal(exportCalls.length,count,'invalid media cannot silently produce incomplete HTML');
       assert.deepEqual(remote,[]);assert.deepEqual(errors,[]);

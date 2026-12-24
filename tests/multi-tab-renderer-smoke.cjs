@@ -1,4 +1,5 @@
 'use strict';
+const {clickControl}=require('./ui-controls.cjs');
 // Full app renderer with real WorkspaceTree, SessionState and file-utils.
 // Native file dialog, confirm choices and IPC transport intentionally intercepted.
 // No claims about actual Electron window or userData.
@@ -43,7 +44,7 @@ async function step(name,fn){
   const t=Date.now();try{const detail=await fn();results.push({name,status:'pass',elapsedMs:Date.now()-t,detail});console.log('PASS',name,JSON.stringify(detail||{}));}
   catch(e){results.push({name,status:'fail',error:String(e.message||e).slice(0,1300)});throw e;}
 }
-function appTabs(){return p.getByRole('tab');}
+function appTabs(){return p.locator('[role=tab]');}
 function selectedTab(){return p.locator('[role=tab][aria-selected=true]');}
 async function readText(text){await p.waitForFunction(v=>document.querySelector('.reading-content')?.textContent.includes(v),text,{timeout:15000});}
 async function absentText(text){await p.waitForFunction(v=>!document.querySelector('.reading-content')?.textContent.includes(v),text,{timeout:12000});}
@@ -55,8 +56,8 @@ async function clickTree(name){
   await p.locator('#file-tree').getByRole('button',{name,exact:true}).click();await awaitTab(name);
 }
 async function openFolder(){
-  await p.getByTestId('sidebar-files').click();
-  await p.getByTestId('open-folder').click();
+  await clickControl(p,'sidebar-files');
+  await clickControl(p,'open-folder');
   await p.waitForFunction(n=>document.querySelector('#folder-name')?.textContent===n,path.basename(s.docDir));
 }
 async function append(text){
@@ -147,6 +148,7 @@ async function launch(choice='unexpected'){
   await p.waitForFunction(()=>window.__multiReady&&!!document.querySelector('.cm-content[contenteditable=true]'),{},{timeout:20000});
   // Recover startup may still be painting; wait for initial transaction to complete.
   await p.waitForFunction(()=>document.querySelectorAll('[role=tab]').length>=1);
+  await clickControl(p,'mode-split');
 }
 async function closeCtx(){await ctx.close();ctx=null;p=null;q=null;}
 (async()=>{
@@ -175,8 +177,8 @@ async function closeCtx(){await ctx.close();ctx=null;p=null;q=null;}
       await snap('01-tree-tabs.png');
     });
     await step('two untitled documents have unique draft IDs; cancel closing inactive B retains all texts',async()=>{
-      await p.getByTestId('new').click();await append(mu1);uid1=await selectedTab().textContent();
-      await p.getByTestId('new').click();await append(mu2);uid2=await selectedTab().textContent();
+      await clickControl(p,'new');await append(mu1);uid1=await selectedTab().textContent();
+      await clickControl(p,'new');await append(mu2);uid2=await selectedTab().textContent();
       assert.notEqual(uid1,uid2);assert.equal(await appTabs().count(),4);
       await waitDisk(ds=>ds.length===4&&marker(ma)&&marker(mb)&&marker(mu1)&&marker(mu2),'four drafts');
       u1id=marker(mu1).tabId;u2id=marker(mu2).tabId;
@@ -189,7 +191,7 @@ async function closeCtx(){await ctx.close();ctx=null;p=null;q=null;}
       await readText(mu2);assert.ok(marker(mb));
       // Narrow drawer opens and existing selected document can be switched through tree.
       await p.setViewportSize({width:390,height:850});
-      await p.getByTestId('sidebar-toggle').click();
+      await clickControl(p,'sidebar-toggle');
       await p.waitForFunction(()=>document.querySelector('#workspace')?.classList.contains('sidebar-mobile-open'));
       await snap('02-mobile-tree-tabs.png');
       await clickTree(path.basename(a));await readText(ma);
@@ -204,7 +206,7 @@ async function closeCtx(){await ctx.close();ctx=null;p=null;q=null;}
     });
     await step('Later restart preserves four previous drafts, newly edited C owns separate new ID',async()=>{
       await launch('later');assert.equal(q.consents.length,1);assert.equal(q.consents[0].length,4);
-      assert.equal(await appTabs().count(),1);
+      assert.equal(await appTabs().count(),1);assert.equal(await p.getByRole('tab').count(),0);
       await openFolder();await clickTree(path.basename(c));await append(mc);
       await waitDisk(ds=>ds.length===5&&marker(mc)&&marker(ma)&&marker(mb)&&marker(mu1)&&marker(mu2),'deferred previous IDs plus new C');
       assert.deepEqual(fs.readFileSync(c),baseC);
@@ -230,11 +232,11 @@ async function closeCtx(){await ctx.close();ctx=null;p=null;q=null;}
       return {recovered:5,changedBDetached:true,allDirty:q.tabs.every(t=>t.dirty)};
     });
     await step('Save A normally and detached B through Save As; clear only those drafts; confirm close one untitled only',async()=>{
-      await clickTab(path.basename(a));await p.getByTestId('save').click();
+      await clickTab(path.basename(a));await clickControl(p,'save');
       await p.waitForFunction(()=>document.querySelector('#dirty-dot')?.hidden);
       await waitDisk(ds=>ds.length===4&&!marker(ma),'A saved/cleared');
       assert.deepEqual(fs.readFileSync(a),markdownBytes(sourceA+'\n'+ma,{bom:true,eol:'\r\n'}));
-      await clickTab(path.basename(b));await p.getByTestId('save').click();await awaitTab(path.basename(target));
+      await clickTab(path.basename(b));await clickControl(p,'save');await awaitTab(path.basename(target));
       await waitDisk(ds=>ds.length===3&&!marker(mb),'B detached saved/cleared');
       assert.deepEqual(fs.readFileSync(target),files.encodeDocument(sourceB+'\n'+mb,{bom:true,encoding:'utf16be',eol:'\r\n'}));
       assert.deepEqual(fs.readFileSync(b),changedB);
@@ -252,9 +254,9 @@ async function closeCtx(){await ctx.close();ctx=null;p=null;q=null;}
       await launch('discard');
       assert.equal(q.consents.length,1);assert.equal(q.consents[0].length,2);
       await waitDisk(ds=>ds.length===0,'explicit discard');
-      await p.getByTestId('recent').click();
+      await clickControl(p,'recent');
       await p.getByRole('button',{name:path.basename(target),exact:true}).click();await awaitTab(path.basename(target));await readText(mb);
-      assert.equal(await appTabs().count(),1);
+      assert.equal(await appTabs().count(),1);assert.equal(await p.getByRole('tab').count(),0);
       assert.ok(await p.locator('#dirty-dot').isHidden());
       assert.deepEqual(fs.readFileSync(b),changedB);
       assert.deepEqual(remote,[]);assert.deepEqual(errors,[]);

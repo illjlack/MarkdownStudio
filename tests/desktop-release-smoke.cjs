@@ -1,4 +1,5 @@
 'use strict';
+const {clickControl}=require('./ui-controls.cjs');
 // Real Electron process + actual IPC (including file tree, tabs and media).
 // Only native chooser/confirmation/clipboard are intercepted, inside the test
 // process. Requires a desktop-capable host; cloud sandbox failure is UNVERIFIED,
@@ -62,6 +63,7 @@ async function launch(recover=false){
   page.on('request',r=>{if(/^https?:/i.test(r.url()))remote.push(r.url());});
   page.on('pageerror',e=>errors.push(e.message));
   await page.waitForFunction(()=>!!window.markdownNative&&!!document.querySelector('.cm-content[contenteditable=true]'),{},{timeout:30000});
+  await clickControl(page,'mode-split');
   const data=await electron.evaluate(({BrowserWindow,app})=>{const pref=BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences();return {profile:app.getPath('userData'),nodeIntegration:pref.nodeIntegration,contextIsolation:pref.contextIsolation,sandbox:pref.sandbox};});
   assert.equal(path.resolve(data.profile).toLowerCase(),path.resolve(profile).toLowerCase());
   assert.deepEqual([data.nodeIntegration,data.contextIsolation,data.sandbox],[false,true,true]);
@@ -97,7 +99,7 @@ async function waitDraft(predicate,why,timeout=15000){
     console.log('Native desktop release QA (isolated Electron actual IPC)',s.outputDir);
     await step('actual native launch with safe BrowserWindow preferences',()=>launch());
     await step('real IPC file tree, duplicate focus, two independent dirty tabs and no outside read',async()=>{
-      await page.getByTestId('sidebar-files').click();await setConfig({paths:[s.docDir]});await page.getByTestId('open-folder').click();
+      await clickControl(page,'sidebar-files');await setConfig({paths:[s.docDir]});await clickControl(page,'open-folder');
       await page.waitForFunction(n=>document.querySelector('#folder-name')?.textContent===n,path.basename(s.docDir));
       await clickTree(a);await append(markA);await clickTree(b);await append(markB);
       await clickTree(a);await waitText(markA);assert.equal(await page.getByRole('tab').count(),2);
@@ -111,13 +113,13 @@ async function waitDraft(predicate,why,timeout=15000){
     });
     await step('native actual asset selection/preview/attachment save and relative Save As migration',async()=>{
       for(const [id,file] of [['insert-image',image],['insert-video',video],['insert-attachment',attachment]]){
-        await selectEnd();await page.keyboard.press('Enter');await setConfig({paths:[file]});await page.getByTestId(id).click();
+        await selectEnd();await page.keyboard.press('Enter');await setConfig({paths:[file]});await clickControl(page,id);
         await page.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('已插入'),{},{timeout:30000});await waitIdle();
       }
       await page.waitForFunction(()=>document.querySelector('.reading-content video')?.videoWidth===96&&!!document.querySelector('.reading-content img[data-asset-status=ready]')&&!!document.querySelector('.mds-attachment[href^="data:application/octet-stream"]'),{},{timeout:30000});
       await setConfig({savePath:downloadPath});await page.locator('.reading-content .mds-attachment').click();
       assert.deepEqual(await waitFile(downloadPath),fs.readFileSync(attachment));
-      await setConfig({savePath:saveAsPath});await page.getByTestId('save-as').click();await waitName(path.basename(saveAsPath));
+      await setConfig({savePath:saveAsPath});await clickControl(page,'save-as');await waitName(path.basename(saveAsPath));
       const record=await files.readDocument(saveAsPath);
       const text=record.text;
       assert.ok(text.includes(markA)&&text.includes('video:')&&text.includes('attachment:')&&text.includes('.assets/'));
@@ -130,7 +132,7 @@ async function waitDraft(predicate,why,timeout=15000){
       return {savedBytes:record.bytes.length};
     });
     await step('native actual HTML and PDF outputs include safe embedded data and correct PDF structure',async()=>{
-      await setConfig({savePath:htmlPath});await page.getByTestId('export-html').click();const html=(await waitFile(htmlPath,1000)).toString('utf8');await waitIdle();
+      await setConfig({savePath:htmlPath});await clickControl(page,'export-html');const html=(await waitFile(htmlPath,1000)).toString('utf8');await waitIdle();
       const inspected=await page.evaluate(source=>{
         const d=new DOMParser().parseFromString(source,'text/html'),main=d.querySelector('main.reading-content'),v=main?.querySelector('video'),a=main?.querySelector('.mds-attachment');
         return {video:v?.getAttribute('src'),autoplay:v?.autoplay,controls:v?.controls,attachment:a?.getAttribute('href'),name:a?.download,
@@ -139,7 +141,7 @@ async function waitDraft(predicate,why,timeout=15000){
       const data=url=>Buffer.from(url.slice(url.indexOf(',')+1),'base64');
       assert.deepEqual(data(inspected.video),fs.readFileSync(video));assert.deepEqual(data(inspected.img),fs.readFileSync(image));assert.deepEqual(data(inspected.attachment),fs.readFileSync(attachment));
       assert.equal(inspected.controls,true);assert.equal(inspected.autoplay,false);assert.equal(inspected.active,0);assert.ok(inspected.name&&inspected.mediaPolicy);
-      await setConfig({savePath:pdfPath});await page.getByTestId('export-pdf').click();const pdf=await waitFile(pdfPath,1000,60000);await waitIdle();
+      await setConfig({savePath:pdfPath});await clickControl(page,'export-pdf');const pdf=await waitFile(pdfPath,1000,60000);await waitIdle();
       assert.equal(pdf.subarray(0,5).toString(),'%PDF-');assert.ok(pdf.subarray(-500).toString('latin1').includes('%%EOF'));
       return {htmlBytes:Buffer.byteLength(html),pdfBytes:pdf.length,pdfVisual:'pending manual review'};
     });
@@ -152,7 +154,7 @@ async function waitDraft(predicate,why,timeout=15000){
       await page.waitForFunction(()=>document.querySelectorAll('[role=tab]').length===1);
       await waitDraft(ds=>ds.length===0,'confirmed discard clears only B');
       assert.deepEqual(fs.readFileSync(b),oldB);
-      await page.getByTestId('new').click();await append(recoveryMarker);
+      await clickControl(page,'new');await append(recoveryMarker);
       await waitDraft(ds=>ds.length===1&&ds[0].text.includes(recoveryMarker),'durable new unsaved doc');
       await snap('03-before-native-restart.png');await closeAbrupt();
     });
@@ -161,7 +163,7 @@ async function waitDraft(predicate,why,timeout=15000){
       assert.ok(await page.locator('#dirty-dot').isVisible());
       const msgs=await electron.evaluate(()=>globalThis.__releaseQA.messages);
       assert.ok(msgs.some(m=>/恢复/.test(m.title)),'explicit native recovery confirmation intercepted');
-      await setConfig({savePath:recoveredPath});await page.getByTestId('save').click();await waitName(path.basename(recoveredPath));
+      await setConfig({savePath:recoveredPath});await clickControl(page,'save');await waitName(path.basename(recoveredPath));
       const recovered=(await waitFile(recoveredPath)).toString('utf8');
       assert.ok(recovered.includes(recoveryMarker));
       await waitDraft(ds=>ds.length===0,'successful recovery save clears draft');
@@ -170,7 +172,7 @@ async function waitDraft(predicate,why,timeout=15000){
       return {recoveredBytes:Buffer.byteLength(recovered),remoteRequests:0,rendererErrors:0};
     });
     await step('native OS-window close flushes latest editor text; cancel keeps it, confirmed discard clears only the target draft',async()=>{
-      await page.getByTestId('new').click();await waitIdle();
+      await clickControl(page,'new');await waitIdle();
       await selectEnd();
       const latest='OS-CLOSE-LATEST-2026';
       const messageCount=await electron.evaluate(()=>globalThis.__releaseQA.messages.length);

@@ -1,4 +1,5 @@
 'use strict';
+const {clickControl}=require('./ui-controls.cjs');
 // E2E on the real, built renderer with explicit synthetic native fixtures.
 // Tests UI behavior, not OS dialogs/IPC security (those have separate tests).
 const assert=require('node:assert/strict');
@@ -107,6 +108,7 @@ async function pageFor(browser,restored=[]){
   page.on('request',r=>{if(/^https?:/i.test(r.url()))requests.push(r.url())});
   await page.goto(pathToFileURL(path.join(dist,'index.html')).href);
   await page.waitForFunction(()=>window.__workspaceStub?.recoveryFinished&&document.querySelector('.cm-content'));
+  await clickControl(page,'mode-split');
   return {context,page};
 }
 async function reading(page,needle,has=true){
@@ -132,11 +134,11 @@ async function step(name,fn){await fn();console.log('PASS',name)}
     const p=session.page;
     let a,b;
     await step('folder tree opens nested files once and replaces untouched welcome',async()=>{
-      await p.getByTestId('sidebar-files').click();
-      await p.getByTestId('open-folder').click();
+      await clickControl(p,'sidebar-files');
+      await clickControl(p,'open-folder');
       await p.locator('[data-tree-file="/qa/alpha.md"]').click();
       await active(p,'alpha.md');await reading(p,'A-BODY');
-      assert.equal(await p.getByRole('tab').count(),1);
+      assert.equal(await p.locator('[role=tab]').count(),1);assert.equal(await p.getByRole('tab').count(),0);
       a=(await states(p)).activeId;
       assert.equal(await p.locator('[data-tree-file="/qa/alpha.md"]').getAttribute('aria-current'),'true');
       await append(p,' A_EDIT');
@@ -161,7 +163,7 @@ async function step(name,fn){await fn();console.log('PASS',name)}
     });
     await step('save writes a frozen source snapshot and blocks tab switch; later edit remains dirty',async()=>{
       await p.evaluate(()=>{window.__workspaceStub.delaySave=true});
-      await p.getByTestId('save').click();
+      await clickControl(p,'save');
       await p.waitForFunction(()=>typeof window.__workspaceStub.resolveSave==='function');
       assert.equal(await p.evaluate(()=>window.__workspaceStub.probeClose()),null,'busy save must defer native close');
       await append(p,' LATER_EDIT');
@@ -181,7 +183,7 @@ async function step(name,fn){await fn();console.log('PASS',name)}
       await close.click();await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
       assert.equal(await p.getByRole('tab').count(),2);
       await p.evaluate(()=>{window.__workspaceStub.discard=true});await close.click();
-      await active(p,'alpha.md');assert.equal(await p.getByRole('tab').count(),1);
+      await active(p,'alpha.md');assert.equal(await p.locator('[role=tab]').count(),1);assert.equal(await p.getByRole('tab').count(),0);
       const q=await p.evaluate(()=>({closed:window.__workspaceStub.closed,clear:window.__workspaceStub.clear,drafts:window.__workspaceStub.drafts}));
       assert.equal(q.closed.at(-1),b);assert.equal(q.clear.at(-1),b);assert.ok(q.drafts[a]?.text.includes('LATER_EDIT'));
     });
@@ -189,11 +191,11 @@ async function step(name,fn){await fn();console.log('PASS',name)}
       const cm=p.locator('.cm-content[contenteditable=true]').first();
       await cm.click();await p.keyboard.press('Control+End');await p.keyboard.press('Enter');
       for(const kind of ['image','video','attachment']){
-        await p.getByTestId('insert-'+kind).click();
+        await clickControl(p,'insert-'+kind);
         await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
         await p.keyboard.press('Enter');
       }
-      await p.getByTestId('save').click();await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
+      await clickControl(p,'save');await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
       const payload=await p.evaluate(()=>window.__workspaceStub.saveCalls.at(-1));
       assert.ok(payload.text.includes('![资源 png](alpha.assets/resource.png)'));
       assert.ok(payload.text.includes('![资源 mp4](video:alpha.assets/resource.mp4)'));
@@ -217,7 +219,7 @@ async function step(name,fn){await fn();console.log('PASS',name)}
       });
       await p.waitForFunction(()=>window.__workspaceStub.assetBytes.length===2);
       await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
-      await p.getByTestId('save-as').click();await active(p,'new.md');
+      await clickControl(p,'save-as');await active(p,'new.md');
       await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
       const as=await p.evaluate(()=>window.__workspaceStub.saveCalls.at(-1));
       assert.equal(as.sourcePath,'/qa/alpha.md');
@@ -229,20 +231,20 @@ async function step(name,fn){await fn();console.log('PASS',name)}
       await p.locator('[data-tree-file="/qa/sub/beta.md"]').click();await active(p,'beta.md');
       await p.locator('.cm-content[contenteditable=true]').click();
       await p.keyboard.press('Control+End');await p.keyboard.insertText(' EXPORT_NOW');
-      await p.getByTestId('export-html').click();
+      await clickControl(p,'export-html');
       await p.waitForFunction(()=>!!window.__workspaceStub.lastExport,{},{timeout:25000});
       const html=await p.evaluate(()=>window.__workspaceStub.lastExport.html);
       assert.ok(html.includes('EXPORT_NOW'));assert.ok(!html.includes('LATER_EDIT'));
     });
     await step('unsaved media insertion cancels automatic placement if Save As changes selection',async()=>{
-      await p.getByTestId('new').click();await active(p,'未命名.md');
+      await clickControl(p,'new');await active(p,'未命名.md');
       const cm=p.locator('.cm-content[contenteditable=true]');
       await cm.click();await p.keyboard.insertText('Alpha Beta');
       await p.keyboard.press('Control+Home');
       for(let i=0;i<5;i++)await p.keyboard.press('Shift+ArrowRight');
       const before=await p.evaluate(()=>window.__workspaceStub.assetCalls.length);
       await p.evaluate(()=>{const q=window.__workspaceStub;q.delaySaveAs=true;q.resolveSaveAs=null;q.saveAsPath='/qa/guarded.md'});
-      await p.getByTestId('insert-image').click();
+      await clickControl(p,'insert-image');
       await p.waitForFunction(()=>typeof window.__workspaceStub.resolveSaveAs==='function');
       await cm.click();await p.keyboard.press('Control+End');
       for(let i=0;i<4;i++)await p.keyboard.press('Shift+ArrowLeft');
@@ -256,9 +258,9 @@ async function step(name,fn){await fn();console.log('PASS',name)}
       assert.equal(await p.getByRole('tab').count(),2);
     });
     await step('folder refresh and close retain active docs; narrow sidebar is reachable without horizontal overflow',async()=>{
-      await p.getByTestId('folder-refresh').click();
+      await clickControl(p,'folder-refresh');
       await p.waitForFunction(()=>window.__workspaceStub.events.some(e=>e[0]==='refreshFolder'));
-      await p.getByTestId('folder-close').click();
+      await clickControl(p,'folder-close');
       await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
       assert.equal(await p.getByRole('tab').count(),2);
       await p.setViewportSize({width:390,height:850});
@@ -266,7 +268,7 @@ async function step(name,fn){await fn();console.log('PASS',name)}
       await toggle.click();
       assert.ok(await p.getByTestId('open-folder').isVisible());
       assert.equal(await toggle.getAttribute('aria-expanded'),'true');
-      await p.getByTestId('sidebar-outline').click();
+      await clickControl(p,'sidebar-outline');
       assert.ok(await p.getByTestId('outline').isVisible());
       await p.keyboard.press('Escape');
       assert.equal(await toggle.getAttribute('aria-expanded'),'false');
@@ -277,7 +279,7 @@ async function step(name,fn){await fn();console.log('PASS',name)}
       await p.setViewportSize({width:1366,height:850});
       await p.evaluate(()=>{window.__workspaceStub.delaySave=true});
       const old=(await states(p)).activeId;
-      await p.getByTestId('save').click();
+      await clickControl(p,'save');
       await p.waitForFunction(()=>typeof window.__workspaceStub.resolveSave==='function');
       await append(p,' EXTERNAL_RACE');
       await p.evaluate(()=>{const q=window.__workspaceStub;q.externalFiles.push(q.files['/qa/gamma.md']);q.notifyExternal()});
@@ -287,20 +289,20 @@ async function step(name,fn){await fn();console.log('PASS',name)}
       assert.equal(await p.getByRole('tab').count(),3);
       assert.ok((await states(p)).tabs.find(t=>t.id===old).dirty);
       if(screenshotDir){
-        await p.getByTestId('sidebar-files').click();
-        await p.getByTestId('open-folder').click();
+        await clickControl(p,'sidebar-files');
+        await clickControl(p,'open-folder');
         await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
-        await p.getByTestId('mode-live').click();
+        await clickControl(p,'mode-live');
         await p.waitForFunction(()=>document.querySelector('.cm-live-rich-block[data-render-state="ready"]'),{},{timeout:20000});
         await p.screenshot({path:path.join(screenshotDir,'workspace-live-1366.png')});
         await p.setViewportSize({width:390,height:850});
         await p.waitForTimeout(300);
         await p.screenshot({path:path.join(screenshotDir,'workspace-live-390.png')});
-        await p.getByTestId('sidebar-toggle').click();
+        await clickControl(p,'sidebar-toggle');
         await p.screenshot({path:path.join(screenshotDir,'workspace-sidebar-390.png')});
         await p.keyboard.press('Escape');
         await p.setViewportSize({width:1366,height:850});
-        await p.getByTestId('mode-split').click();
+        await clickControl(p,'mode-split');
       }
       await tab(p,'beta.md');await reading(p,'EXTERNAL_RACE');
     });
@@ -315,7 +317,7 @@ async function step(name,fn){await fn();console.log('PASS',name)}
       await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
       assert.equal(await p.getByRole('tab').count(),3);
       assert.equal((await states(p)).activeId,id);
-      assert.ok(await p.getByTestId('file-name').isVisible()&&await p.locator('#dirty-dot').isVisible());
+      assert.ok((await p.title()).includes(await p.getByTestId('file-name').textContent())&&await p.locator('#dirty-dot').isVisible());
       await p.waitForFunction(id=>window.__workspaceStub.drafts[id]?.text.includes('CLOSE_RACE'),id);
     });
     await step('overlapping synthetic composition events retain native close guard; deferred close flushes new drafts',async()=>{
@@ -361,35 +363,35 @@ async function step(name,fn){await fn();console.log('PASS',name)}
     await step('hidden outline-only uses no IPC, four 14 MiB visible images fit, full export suspends and restores live widgets',async()=>{
       session=await pageFor(browser);const page=session.page;
       await page.setViewportSize({width:1366,height:1800});
-      await page.getByTestId('mode-editor').click();
+      await clickControl(page,'mode-editor');
       await page.evaluate(()=>{window.__workspaceStub.selected='/qa/heavy.md'});
-      await page.getByTestId('open').click();await active(page,'heavy.md');
+      await clickControl(page,'open');await active(page,'heavy.md');
       await page.waitForFunction(()=>document.querySelector('#outline').textContent.includes('Media budget'));
       const cm=page.locator('.cm-content[contenteditable=true]');
       await cm.click();await page.keyboard.press('Control+End');await page.keyboard.insertText('\n## 最新标题');
       await page.waitForFunction(()=>document.querySelector('#outline').textContent.includes('最新标题'));
       assert.equal(await page.locator('#preview').evaluate(el=>el.childElementCount),0);
       assert.equal(await page.evaluate(()=>window.__workspaceStub.assetReads.filter(a=>a.docPath==='/qa/heavy.md').length),0);
-      await page.getByTestId('mode-live').click();
+      await clickControl(page,'mode-live');
       await page.waitForFunction(()=>[...document.querySelectorAll('.cm-live-rich-block img')].filter(x=>x.complete&&x.naturalWidth>0).length===4,{},{timeout:90000});
       assert.equal(await page.locator('#preview').evaluate(el=>el.childElementCount),0);
       assert.equal(await page.evaluate(()=>window.__workspaceStub.assetReads.filter(a=>a.docPath==='/qa/heavy.md').length),4);
       // Switch back to full reading: the live widgets release their budget,
       // all four full preview assets rehydrate from the same current source.
-      await page.getByTestId('mode-reading').click();await reading(page,'最新标题');
+      await clickControl(page,'mode-reading');await reading(page,'最新标题');
       await page.waitForFunction(()=>[...document.querySelectorAll('#preview img')].filter(x=>x.complete&&x.naturalWidth>0).length===4,{},{timeout:90000});
-      await page.getByTestId('mode-editor').click();
+      await clickControl(page,'mode-editor');
       assert.equal(await page.locator('#preview').evaluate(el=>el.childElementCount),0);
       // Use small actual synthetic PNGs for full HTML (56 MiB raw would
       // exceed the separate 64 MiB portable-HTML cap after base64 expansion).
       await page.evaluate(()=>{const q=window.__workspaceStub;q.selected='/qa/export-media.md';q.heavyUrl=null});
-      await page.getByTestId('open').click();await active(page,'export-media.md');
-      await page.getByTestId('mode-live').click();
+      await clickControl(page,'open');await active(page,'export-media.md');
+      await clickControl(page,'mode-live');
       await page.waitForFunction(()=>[...document.querySelectorAll('.cm-live-rich-block img')].filter(x=>x.complete&&x.naturalWidth>0).length===4,{},{timeout:25000});
       await cm.click();await page.keyboard.press('Control+End');
       await page.keyboard.press('Enter');await page.keyboard.insertText('LATEST-LIVE-EXPORT');
       await page.evaluate(()=>{window.__workspaceStub.delayExport=true});
-      await page.getByTestId('export-html').click();
+      await clickControl(page,'export-html');
       await page.waitForFunction(()=>typeof window.__workspaceStub.resolveExport==='function',{},{timeout:30000});
       const evidence=await page.evaluate(()=>({observation:window.__workspaceStub.exportObservation,
         latest:window.__workspaceStub.lastExport.html.includes('LATEST-LIVE-EXPORT'),
@@ -400,24 +402,24 @@ async function step(name,fn){await fn();console.log('PASS',name)}
       await page.waitForFunction(()=>[...document.querySelectorAll('.cm-live-rich-block img')].filter(x=>x.complete&&x.naturalWidth>0).length===4,{},{timeout:25000});
       assert.equal(await page.locator('#preview').evaluate(el=>el.childElementCount),0);
       assert.equal(await page.locator('#editor-pane').evaluate(el=>el.inert),false);
-      await page.getByTestId('mode-editor').click();
+      await clickControl(page,'mode-editor');
       assert.ok((await cm.textContent()).includes('LATEST-LIVE-EXPORT'),'menu undo blocked during export');
-      await page.getByTestId('save').click();await page.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
+      await clickControl(page,'save');await page.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
       const actualSource=await page.evaluate(()=>window.__workspaceStub.saveCalls.at(-1)?.text);
       assert.equal(actualSource,mediaSource+'\nLATEST-LIVE-EXPORT','canonical bytes must match original plus exact inserted marker');
       // Native multiline insertText is a different browser path than Enter;
       // it must preserve exactly the requested line breaks as well.
-      await page.getByTestId('mode-live').click();
+      await clickControl(page,'mode-live');
       await page.waitForFunction(()=>[...document.querySelectorAll('.cm-live-rich-block img')].filter(x=>x.complete&&x.naturalWidth>0).length===4,{},{timeout:25000});
       await page.keyboard.press('Control+End');
       await page.keyboard.insertText('\nMULTI-LIVE-A\nMULTI-LIVE-B');
       await page.evaluate(()=>{window.__workspaceStub.lastExport=null});
-      await page.getByTestId('export-html').click();
+      await clickControl(page,'export-html');
       await page.waitForFunction(()=>!!window.__workspaceStub.lastExport,{},{timeout:30000});
       assert.ok(await page.evaluate(()=>{const q=window.__workspaceStub;return q.lastExport.html.includes('MULTI-LIVE-A')&&q.lastExport.html.includes('MULTI-LIVE-B')&&q.exportObservation.fullImages===4}));
       await page.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
-      await page.getByTestId('mode-editor').click();
-      await page.getByTestId('save').click();await page.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
+      await clickControl(page,'mode-editor');
+      await clickControl(page,'save');await page.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
       assert.equal(await page.evaluate(()=>window.__workspaceStub.saveCalls.at(-1).text),actualSource+'\nMULTI-LIVE-A\nMULTI-LIVE-B','native multiline input preserves exact line endings and original blocks');
     });
     assert.deepEqual(errors,[]);assert.deepEqual(requests,[]);

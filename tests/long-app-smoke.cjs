@@ -1,4 +1,5 @@
 'use strict';
+const {clickControl}=require('./ui-controls.cjs');
 // Full integration renderer stress, two synthetic large tabs. Reports measured
 // times, uses bounded timeouts as a hang guard (not a hardware performance claim).
 const assert=require('node:assert/strict');
@@ -23,7 +24,7 @@ async function waitDraft(expected,doc){
   while(Date.now()<until){last=[...drafts.values()].find(d=>d.path&&files.fileKey(d.path)===files.fileKey(doc.file))?.text;if(last===expected)return;await new Promise(r=>setTimeout(r,100));}
   throw Error('canonical draft differs for '+path.basename(doc.file)+' expected chars '+expected.length+' actual '+last?.length);
 }
-async function open(d){current=d;const t=performance.now();await page.getByTestId('open').click();await preview(d.tail);return Math.round(performance.now()-t);}
+async function open(d){current=d;const t=performance.now();await clickControl(page,'open');await preview(d.tail);return Math.round(performance.now()-t);}
 async function clickTab(d){const t=performance.now();await page.getByRole('tab',{name:path.basename(d.file),exact:true}).click();await preview(d.tail);return Math.round(performance.now()-t);}
 (async()=>{
   try{
@@ -47,6 +48,7 @@ async function clickTab(d){const t=performance.now();await page.getByRole('tab',
     page=await context.newPage();page.on('request',r=>{if(/^https?:/i.test(r.url()))remote.push(r.url());});
     page.on('pageerror',e=>errors.push(e.message));
     await page.goto(pathToFileURL(path.join(root,'dist/index.html')).href);
+    await clickControl(page,'mode-split');
     await page.waitForFunction(()=>!!document.querySelector('.cm-content[contenteditable=true]'));
     await step('actual 155k and 500k mixed documents opened in separate tabs',async()=>{
       const times=[];

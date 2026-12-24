@@ -1,4 +1,5 @@
 'use strict';
+const {clickControl}=require('./ui-controls.cjs');
 // Cross-platform Chromium acceptance of actual bundled renderer and exported file.
 // Native dialogs/export writes are intercepted. File reading/asset resolution use
 // the same production file-utils functions as Electron. No Windows PC is required.
@@ -92,8 +93,9 @@ async function screenshot(page,name){await page.screenshot({path:path.join(outpu
       },info);
       const p=await writer.newPage();trace(p,'editor');
       await p.goto(pathToFileURL(path.join(dist,'index.html')).href);
+      await clickControl(p,'mode-split');
       await p.waitForFunction(()=>!!document.querySelector('.cm-content[contenteditable=true]')&&!!document.querySelector('.reading-content h1'));
-      await p.getByTestId('open').click();
+      await clickControl(p,'open');
       await p.waitForFunction(name=>document.querySelector('[data-testid=file-name]')?.textContent===name,info.name);
       await p.waitForFunction(node=>{
         const r=document.querySelector('.reading-content');

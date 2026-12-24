@@ -11,6 +11,7 @@ const files = require('./main/file-utils.cjs');
 const { SessionState, MAX_DRAFTS, LEGACY_TAB, validateTabId } = require('./main/session-state.cjs');
 const { WorkspaceTree } = require('./main/workspace-tree.cjs');
 const { ExternalOpenQueue } = require('./main/external-open.cjs');
+const { ViewSettings } = require('./main/view-settings.cjs');
 const assets = require('./main/assets.cjs');
 
 const APP_NAME = 'Markdown Studio';
@@ -24,6 +25,7 @@ let mainWindow = null;
 let documentDirty = false;
 let currentDocument = null;
 let localState = null;
+let viewSettings = null;
 const workspace = new WorkspaceTree();
 let multiMode = false;
 let openTabs = new Map();
@@ -413,6 +415,8 @@ function clipboardPng(dataUrl) {
 }
 
 function registerIpc() {
+  ipcCall('getViewMode', () => viewSettings.get());
+  ipcCall('setViewMode', (value) => viewSettings.set(value));
   ipcCall('openFile', async () => exclusiveDialog(async () => {
     const result = await dialog.showOpenDialog(mainWindow, {
       title: '打开 Markdown',
@@ -732,6 +736,7 @@ function buildMenu() {
     { label: '文件', submenu: [
       menuItem('新建', 'new', 'CmdOrCtrl+N'),
       menuItem('打开…', 'open', 'CmdOrCtrl+O'),
+      menuItem('最近文件…', 'recent'),
       menuItem('打开文件夹…', 'openFolder', 'CmdOrCtrl+Shift+O'),
       menuItem('关闭标签页', 'closeTab', 'CmdOrCtrl+W'),
       { type: 'separator' },
@@ -749,11 +754,32 @@ function buildMenu() {
       { role: 'paste', label: '粘贴' }, { role: 'selectAll', label: '全选' },
       { type: 'separator' }, menuItem('查找 / 替换', 'find', 'CmdOrCtrl+F')
     ] },
+    { label: '格式', submenu: [
+      menuItem('编辑工具…', 'showFormat'),
+      { type: 'separator' },
+      menuItem('标题', 'formatHeading'),
+      menuItem('粗体', 'formatBold'),
+      menuItem('斜体', 'formatItalic'),
+      menuItem('列表', 'formatList'),
+      menuItem('引用', 'formatQuote'),
+      menuItem('链接', 'formatLink'),
+      menuItem('代码', 'formatCode'),
+      menuItem('表格', 'formatTable'),
+      menuItem('流程图', 'formatMermaid'),
+      menuItem('公式', 'formatMath'),
+      { type: 'separator' },
+      menuItem('插入图片…', 'insertImage'),
+      menuItem('插入视频…', 'insertVideo'),
+      menuItem('插入附件…', 'insertAttachment')
+    ] },
     { label: '视图', submenu: [
       menuItem('源码编辑', 'editor', 'CmdOrCtrl+1'),
       menuItem('双栏预览', 'split', 'CmdOrCtrl+2'),
       menuItem('沉浸阅读', 'reading', 'CmdOrCtrl+3'),
-      menuItem('即时编辑（实验）', 'live', 'CmdOrCtrl+4'),
+      menuItem('即时编辑', 'live', 'CmdOrCtrl+4'),
+      { type: 'separator' },
+      menuItem('显示 / 隐藏侧栏', 'toggleSidebar'),
+      menuItem('文件', 'showFiles'), menuItem('目录', 'showOutline'),
       { type: 'separator' }, { role: 'togglefullscreen', label: '全屏' },
       { role: 'zoomIn', label: '放大' }, { role: 'zoomOut', label: '缩小' }, { role: 'resetZoom', label: '恢复缩放' }
     ] },
@@ -859,6 +885,7 @@ function createWindow(ses) {
 app.whenReady().then(() => {
   if (!ownsProfile) return;
   localState = new SessionState(app.getPath('userData'));
+  viewSettings = new ViewSettings(app.getPath('userData'));
   const ses = session.fromPartition('markdown-studio-app');
   configureRestrictedSession(ses, (url) => fileAllowedByRoot(DIST, url));
   registerIpc();

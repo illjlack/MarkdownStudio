@@ -8,47 +8,8 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<header class="topbar">
-  <div class="brand"><span class="brand-mark">M</span><div class="brand-text"><b>Markdown Studio</b><span>本地编辑 · 离线阅读</span></div></div>
-  <div class="file-tools" role="toolbar" aria-label="文件">
-    <button data-testid="new" data-action="new" title="新建 Ctrl+N">新建</button>
-    <button data-testid="open" data-action="open" title="打开 Ctrl+O">打开</button>
-    <button data-testid="save" data-action="save" title="保存 Ctrl+S">保存</button>
-    <button data-testid="save-as" data-action="saveAs" title="另存为 Ctrl+Shift+S">另存</button>
-    <details class="recent-menu" id="recent-menu">
-      <summary data-testid="recent" title="打开最近使用的文件">最近</summary>
-      <div class="recent-list" id="recent-list" aria-label="最近文件"></div>
-    </details>
-  </div>
-  <div class="workspace-controls" role="toolbar" aria-label="工作区">
-    <div class="segmented">
-      <button data-testid="mode-editor" data-mode="editor" aria-pressed="false">源码</button>
-      <button data-testid="mode-live" data-mode="live" aria-pressed="false" title="即时原位预览，编辑处保留 Markdown 原文；也可切换双栏">即时</button>
-      <button data-testid="mode-split" data-mode="split" aria-pressed="true">双栏</button>
-      <button data-testid="mode-reading" data-mode="reading" aria-pressed="false">阅读</button>
-    </div>
-    <button data-testid="export-html" data-action="exportHtml">HTML</button>
-    <button data-testid="export-pdf" data-action="exportPdf">PDF</button>
-  </div>
-</header>
 <section class="document-tabs" aria-label="已打开的文档">
   <div id="tab-list" role="tablist" aria-label="文档标签"></div>
-</section>
-<section class="docbar">
-  <div class="document-name"><span data-testid="file-name" id="file-name">未命名.md</span><span class="dirty-dot" id="dirty-dot" hidden aria-label="未保存"></span></div>
-  <div class="format-tools" id="format-tools" role="toolbar" aria-label="Markdown 编辑工具">
-    <button data-action="undo" title="撤销">↶</button><button data-action="redo" title="重做">↷</button>
-    <span class="separator"></span>
-    <button data-format="heading" title="标题">H</button><button data-format="bold" title="粗体"><b>B</b></button><button data-format="italic" title="斜体"><i>I</i></button>
-    <button data-format="list" title="列表">列表</button><button data-format="quote" title="引用">引用</button><button data-format="link" title="链接">链接</button>
-    <button data-format="code" title="代码">代码</button><button data-format="table" title="表格">表格</button><button data-format="mermaid" title="Mermaid">流程图</button><button data-format="math" title="公式">公式</button>
-    <span class="separator"></span>
-    <button data-action="insertImage" data-testid="insert-image" title="插入本地图片（支持直接粘贴）">图片</button>
-    <button data-action="insertVideo" data-testid="insert-video" title="插入本地视频">视频</button>
-    <button data-action="insertAttachment" data-testid="insert-attachment" title="插入文件附件">附件</button>
-    <span class="separator"></span><button data-action="find" title="查找">查找</button>
-  </div>
-  <button type="button" id="outline-toggle" data-testid="sidebar-toggle" title="切换侧栏" aria-controls="outline-pane" aria-expanded="true">侧栏</button>
 </section>
 <main id="workspace" class="workspace mode-split" data-mode="split">
   <aside class="outline-pane" id="outline-pane">
@@ -71,18 +32,78 @@
   </aside>
   <button type="button" id="sidebar-shade" class="sidebar-shade" aria-label="收起侧栏"></button>
   <section id="editor-pane" class="editor-pane">
-    <div class="pane-label" id="editor-label">MARKDOWN <span>源文档</span></div>
+    <div class="pane-label" id="editor-label">源码<span></span></div>
     <div id="editor" data-testid="editor" class="editor"></div>
   </section>
   <div id="splitter" class="splitter" role="separator" aria-orientation="vertical" aria-label="调整编辑和预览宽度" tabindex="0"></div>
   <section id="preview-pane" class="preview-pane">
-    <div class="pane-label preview-label">PREVIEW <span>实时阅读</span></div>
+    <div class="pane-label preview-label">预览</div>
     <div id="preview-scroll" class="preview-scroll"><article id="preview" class="reading-content" data-testid="preview"></article></div>
   </section>
 </main>
-<footer class="statusbar">
-  <div><span id="status" data-testid="status" aria-live="polite">就绪</span><span class="draft-state" id="draft-state" aria-live="polite"></span></div>
-  <div class="status-right"><span id="position">Ln 1, Col 1</span><span id="word-count">0 字符</span><span id="encoding">UTF-8 · LF</span><span>离线</span></div>
+<footer class="statusbar" aria-label="文档状态与工作区控制">
+  <button type="button" id="outline-toggle" class="quiet-control" data-testid="sidebar-toggle" title="切换侧栏" aria-controls="outline-pane" aria-expanded="true">侧栏</button>
+  <div class="status-primary">
+    <span class="sr-only" data-testid="file-name" id="file-name">未命名.md</span>
+    <span class="dirty-dot" id="dirty-dot" hidden aria-label="未保存" title="未保存"></span>
+    <span id="status" data-testid="status" aria-live="polite">就绪</span>
+    <span class="draft-state" id="draft-state" aria-live="polite"></span>
+  </div>
+  <div class="status-right" aria-label="文档信息"><span id="position">Ln 1, Col 1</span><span id="word-count">0 字符</span><span id="encoding">UTF-8 · LF</span></div>
+  <div class="shell-controls" aria-label="文档操作">
+    <details class="chrome-popup" data-shell-menu="file" id="file-menu">
+      <summary data-testid="file-menu-toggle" title="文件操作">文件</summary>
+      <div class="shell-panel" aria-label="文件操作">
+        <button data-testid="new" data-action="new">新建 <kbd>Ctrl+N</kbd></button>
+        <button data-testid="open" data-action="open">打开… <kbd>Ctrl+O</kbd></button>
+        <details class="recent-menu" id="recent-menu">
+          <summary data-testid="recent" title="打开最近使用的文件">最近文件</summary>
+          <div class="recent-list" id="recent-list" aria-label="最近文件"></div>
+        </details>
+        <button data-action="openFolder">打开文件夹…</button>
+        <button data-action="closeTab" data-testid="close-current-tab">关闭文档 <kbd>Ctrl+W</kbd></button>
+        <hr>
+        <button data-testid="save" data-action="save">保存 <kbd>Ctrl+S</kbd></button>
+        <button data-testid="save-as" data-action="saveAs">另存为… <kbd>Ctrl+Shift+S</kbd></button>
+        <hr>
+        <button data-testid="export-html" data-action="exportHtml">导出 HTML…</button>
+        <button data-testid="export-pdf" data-action="exportPdf">导出 PDF…</button>
+      </div>
+    </details>
+    <details class="chrome-popup" data-shell-menu="format" id="format-menu">
+      <summary data-testid="format-menu-toggle" title="编辑与格式工具">格式</summary>
+      <div class="shell-panel" id="format-tools" role="group" aria-label="Markdown 编辑工具">
+        <button data-action="undo">撤销 <kbd>Ctrl+Z</kbd></button>
+        <button data-action="redo">重做</button>
+        <hr>
+        <button data-format="heading">标题</button>
+        <button data-format="bold">粗体 <kbd>Ctrl+B</kbd></button>
+        <button data-format="italic">斜体 <kbd>Ctrl+I</kbd></button>
+        <button data-format="list">列表</button>
+        <button data-format="quote">引用</button>
+        <button data-format="link">链接 <kbd>Ctrl+K</kbd></button>
+        <button data-format="code">代码 <kbd>Ctrl+E</kbd></button>
+        <button data-format="table">表格</button>
+        <button data-format="mermaid">流程图</button>
+        <button data-format="math">公式</button>
+        <hr>
+        <button data-action="insertImage" data-testid="insert-image" title="插入本地图片（支持直接粘贴）">插入图片…</button>
+        <button data-action="insertVideo" data-testid="insert-video">插入视频…</button>
+        <button data-action="insertAttachment" data-testid="insert-attachment">插入附件…</button>
+        <hr>
+        <button data-action="find">查找 / 替换 <kbd>Ctrl+F</kbd></button>
+      </div>
+    </details>
+    <details class="chrome-popup" data-shell-menu="view" id="view-menu">
+      <summary data-testid="view-menu-toggle" title="切换工作区视图"><span id="view-menu-label">双栏</span></summary>
+      <div class="shell-panel" aria-label="工作区视图">
+        <button data-testid="mode-live" data-mode="live" aria-pressed="false">即时编辑 <kbd>Ctrl+4</kbd></button>
+        <button data-testid="mode-editor" data-mode="editor" aria-pressed="false">源码 <kbd>Ctrl+1</kbd></button>
+        <button data-testid="mode-split" data-mode="split" aria-pressed="true">双栏 <kbd>Ctrl+2</kbd></button>
+        <button data-testid="mode-reading" data-mode="reading" aria-pressed="false">阅读 <kbd>Ctrl+3</kbd></button>
+      </div>
+    </details>
+  </div>
 </footer>
 <script src="css-data.js"></script>
 <script src="app.js"></script>

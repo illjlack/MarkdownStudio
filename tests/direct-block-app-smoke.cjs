@@ -1,4 +1,5 @@
 'use strict';
+const {clickControl}=require('./ui-controls.cjs');
 const assert=require('node:assert/strict');
 const path=require('node:path');
 const fs=require('node:fs');
@@ -62,9 +63,9 @@ async function open(browser,{width=1366,height=1800,dpi=1}={}){
  page.on('pageerror',e=>errors.push(e.stack||e.message));
  page.on('request',r=>{if(/^https?:/i.test(r.url()))remote.push(r.url())});
  await page.goto(pathToFileURL(path.join(dist,'index.html')).href);
- await page.getByTestId('open').click();
+ await clickControl(page,'open');
  await page.waitForFunction(()=>document.querySelector('#file-name')?.textContent==='direct-review.md');
- await page.getByTestId('mode-live').click();
+ await clickControl(page,'mode-live');
  await page.waitForFunction(()=>document.querySelector('[data-table-editing="direct"]'),{},{timeout:20000});
  return {context,page};
 }
@@ -87,7 +88,7 @@ async function save(p,expected){
  await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
 }
 async function live(p){
- await p.getByTestId('mode-live').click();
+ await clickControl(p,'mode-live');
  await direct(p).waitFor({state:'visible'});
 }
 (async()=>{
@@ -126,10 +127,10 @@ async function live(p){
    const before=await p.evaluate(()=>window.__directReview.saved.length);
    let i=await edit(p,1,0);const original=await i.inputValue();
    await i.fill('staged draft');
-   await p.locator('button[data-format=bold]').click();
+   await clickControl(p,'button[data-format=bold]',{selector:true});
    assert.ok(await i.isVisible());assert.equal(await i.inputValue(),'staged draft');
    assert.ok((await p.getByTestId('status').textContent()).includes('单元格'));
-   await p.getByTestId('insert-image').click();
+   await clickControl(p,'insert-image');
    assert.ok(await i.isVisible());assert.equal(await p.evaluate(()=>window.__directReview.assetCalls.length),0);
    const imageBlocked=await i.evaluate(el=>{
      const data=new DataTransfer();data.items.add(new File([new Uint8Array([137,80,78,71])],'paste.png',{type:'image/png'}));
@@ -181,7 +182,7 @@ async function live(p){
    await i.fill('`新\\|值`');
    expected=expected.replace('`a\\|b`','`新\\|值`');
    await save(p,expected);
-   await p.getByTestId('export-html').click();
+   await clickControl(p,'export-html');
    await p.waitForFunction(()=>!!window.__directReview.html);
    assert.ok(await p.evaluate(()=>window.__directReview.html.html.includes('新|值')));
   });

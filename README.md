@@ -36,3 +36,12 @@ npm start
 - 使用说明及正式释放标准见 [稳定发布目标](docs/stable-release-design.md) 和 [独立验收矩阵](tests/RELEASE_QA_MATRIX.md)。
 
 Windows 原生实际验收未通过前，0.3.0 仍是内部候选版，不视为最终交付。可选安装器源模板在 installer/，需独立 Windows 环境编译验证。
+
+## 0.4.0 Windows 便携候选版
+
+- 即时编辑中的规则矩形表格支持直接点击单元格编辑其 Markdown 原文，Enter/Tab 移动并提交、Esc 取消、撤销/重做保持原文；不明确的表格结构退回源码编辑。
+- Mermaid 流程图和公式可通过对应编辑按钮定位到原文内容，不将 HTML 或图形反向序列化为 Markdown。更复杂的视觉结构编辑仍不在本版承诺范围。
+- 修复 0.3.0 已打包应用在跨目录另存时缺少原生 Markdown 解析器的问题。打包前和最终 app.asar 均执行隔离的真实资源迁移/另存门禁。
+- 物理 Windows IME、系统窗口/剪贴板、安装器及最终便携包仍需独立实机验收。未提交的单元格临时编辑若被强制终止可能丢失；请先提交或正常保存。
+
+这是待实机验收的候选版，不是最终稳定发布。详见 [直接复杂块编辑](docs/direct-complex-block-editing.md) 与 [0.4.0 云端验证](docs/validation-20261224-0.4-cloud.md)。

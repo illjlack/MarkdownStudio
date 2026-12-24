@@ -3,7 +3,7 @@
 Portable package remains the default distribution. Optional installer source targets Inno Setup 6.x and requires a verified Windows package. Compile on an authorized Windows CI runner with the official Inno Setup compiler:
 
 ```powershell
-ISCC.exe "/DPortableDir=C:\path\MarkdownStudio-win32-x64" "/DAppVersion=0.3.0" "/DOutputFolder=C:\path\release" installer/MarkdownStudio.iss
+ISCC.exe "/DPortableDir=C:\path\MarkdownStudio-win32-x64" "/DAppVersion=0.4.0" "/DOutputFolder=C:\path\release" installer/MarkdownStudio.iss
 ```
 
 The installer is per-user, needs no elevation, never sets the default Markdown app, and does not uninstall document folders or application user data. The Open-with association is opt-in. Do not publish this installer before compiling and testing install, launch, update, and uninstall in an isolated Windows session; the cloud Linux source alone is not an acceptance result.

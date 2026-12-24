@@ -60,7 +60,7 @@ function missing(names){
     const baseUnits=['fixtures.test.cjs','file-layer.test.cjs','session-recovery.test.cjs','session-state.test.cjs'];
     const newUnits=['workspace-multitab.test.cjs','workspace-boundary.test.cjs','asset-boundary.test.cjs'];
     const baseBrowser=['renderer-smoke.cjs','offline-portability.cjs','recovery-renderer-smoke.cjs','live-edit-browser.cjs'];
-    const newBrowser=['workspace-renderer-smoke.cjs','multi-tab-renderer-smoke.cjs','renderer-incremental.cjs','assets-export.integration.cjs','media-portability.cjs','long-app-smoke.cjs','direct-block-edit-browser.cjs','direct-block-app-smoke.cjs','inline-live-browser.cjs','active-diagram-preview.cjs'];
+    const newBrowser=['workspace-renderer-smoke.cjs','multi-tab-renderer-smoke.cjs','renderer-incremental.cjs','assets-export.integration.cjs','media-portability.cjs','long-app-smoke.cjs','direct-block-edit-browser.cjs','direct-block-app-smoke.cjs','inline-live-browser.cjs','active-diagram-preview.cjs','shell-layout-browser.cjs'];
     const units=baseline?baseUnits:[...new Set([...baseUnits,...newUnits,...fs.readdirSync(__dirname).filter(n=>n.endsWith('.test.cjs'))])];
     const browser=baseline?baseBrowser:[...baseBrowser,...newBrowser];
     missing(units); missing(browser);

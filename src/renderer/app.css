@@ -12,7 +12,8 @@ button:disabled{opacity:.45;cursor:default}
 /* The only header is the document switcher when there is actually a choice. */
 .document-tabs{display:none;height:34px;flex:none;min-width:0;align-items:stretch;background:#fafafa;border-bottom:1px solid var(--line);padding-inline:8px;overflow:hidden}
 .document-tabs:has(.document-tab:nth-child(2)){display:flex}
-#tab-list{display:flex;align-items:stretch;min-width:0;max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;gap:2px}
+#tab-list{display:flex;align-items:stretch;min-width:0;max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;gap:2px}
+#tab-list::-webkit-scrollbar{display:none}
 .document-tab{height:32px;flex:0 0 auto;max-width:min(245px,48vw);min-width:104px;display:flex;align-items:center;position:relative;border-bottom:2px solid transparent;color:#55585d}
 .document-tab:hover{background:#f1f2f3}
 .document-tab.active{border-bottom-color:#6c829b;color:#222}

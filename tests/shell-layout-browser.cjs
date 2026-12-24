@@ -37,17 +37,17 @@ function bootstrap(config) {
     exportPdf:async args=>{q.exports.push(args);return 'fixture.pdf'}
   };
   if(config.prefs){
-    window.markdownNative.getViewMode=()=>window.__getShellView();
+    window.markdownNative.getViewMode=async()=>{const value=await window.__getShellView();if(config.readDelay)await new Promise(r=>setTimeout(r,config.readDelay));return value;};
     window.markdownNative.setViewMode=v=>window.__setShellView(v);
   }
 }
-async function mount(browser,target,{prefs=true,width=1366,height=850}={}){
+async function mount(browser,target,{prefs=true,width=1366,height=850,readDelay=0}={}){
   const ctx=await browser.newContext({offline:true,viewport:{width,height}});
   if(prefs){
     await ctx.exposeFunction('__getShellView',()=>preferred);
     await ctx.exposeFunction('__setShellView',v=>{preferred=v;return true;});
   }
-  await ctx.addInitScript(bootstrap,{first,second,prefs});
+  await ctx.addInitScript(bootstrap,{first,second,prefs,readDelay});
   const p=await ctx.newPage();
   p.on('pageerror',e=>errors.push(e.message));p.on('request',r=>{if(/^https?:/i.test(r.url()))remote.push(r.url())});
   await p.goto(pathToFileURL(path.join(target,'index.html')).href);
@@ -118,7 +118,15 @@ async function geometry(p){
         await clickControl(reopened.p,'mode-live');assert.equal(preferred,'live');
       }finally{await reopened.ctx.close()}
       await clickControl(p,'mode-live');await mode(p,'live');
-      return {restored:'editor',latest:preferred};
+      preferred='reading';
+      const delayed=await mount(browser,dist,{readDelay:1000});
+      try{
+        await clickControl(delayed.p,'mode-editor');await mode(delayed.p,'editor');
+        await delayed.p.waitForTimeout(1100);
+        assert.equal(await delayed.p.locator('#workspace').getAttribute('data-mode'),'editor','late preference must not overwrite user choice');
+      }finally{await delayed.ctx.close()}
+      await clickControl(p,'mode-live');await mode(p,'live');
+      return {restored:'editor',latest:preferred,lateReadCannotSteal:true};
     });
     await step('format/native menu and save operate on the same source; dirty indicator stays visible',async()=>{
       await clickControl(p,'mode-editor');const cm=p.locator('.cm-content[contenteditable=true]');

@@ -11,10 +11,13 @@ const files = require('./main/file-utils.cjs');
 const { SessionState, MAX_DRAFTS, LEGACY_TAB, validateTabId } = require('./main/session-state.cjs');
 const { WorkspaceTree } = require('./main/workspace-tree.cjs');
 const { ExternalOpenQueue } = require('./main/external-open.cjs');
+const { createChallenge,validChallenge,LaunchAcknowledgement,conflictMessage } = require('./main/launch-ack.cjs');
 const { ViewSettings } = require('./main/view-settings.cjs');
 const assets = require('./main/assets.cjs');
 
 const APP_NAME = 'Markdown Studio';
+const APP_VERSION = app.getVersion();
+const APP_TITLE = APP_NAME + ' ' + APP_VERSION;
 const DIST = path.join(__dirname, '..', 'dist');
 const INDEX = path.join(DIST, 'index.html');
 const INDEX_URL = pathToFileURL(INDEX).href;
@@ -48,16 +51,48 @@ if (process.env.MARKDOWN_STUDIO_USER_DATA) {
 // Do not let parallel processes with the same profile overwrite each other's
 // durable recovery data.
 const externalOpen = new ExternalOpenQueue({ packaged: app.isPackaged });
-const ownsProfile = app.requestSingleInstanceLock();
-if (!ownsProfile) app.quit();
-else {
+const launchRequest = createChallenge(APP_VERSION);
+const launchAck = new LaunchAcknowledgement(app.getPath('userData'));
+const ownsProfile = app.requestSingleInstanceLock(launchRequest);
+if (!ownsProfile) {
+  // Older releases ignore additionalData and do not acknowledge this exact
+  // nonce. Never silently leave the user looking at a different version.
+  void (async () => {
+    try {
+      let acknowledged = false;
+      try { acknowledged = await launchAck.waitFor(launchRequest); } catch {}
+      if (!acknowledged) {
+        const info = conflictMessage(APP_VERSION);
+        // Electron supports this native Windows dialog even before ready;
+        // the rejected instance never creates the main window or binds IPC.
+        try { dialog.showErrorBox(info.title, info.message); }
+        catch {
+          // Do not fall back to the old silent failure if a platform's
+          // pre-ready error dialog happens to be unavailable.
+          try {
+            await app.whenReady();
+            await dialog.showMessageBox({type:'warning',title:info.title,message:info.message,buttons:['确定']});
+          } catch { console.error(info.title + '\n' + info.message); }
+        }
+      }
+    } finally { app.quit(); }
+  })().catch(() => {});
+} else {
   externalOpen.enqueue(process.argv);
-  app.on('second-instance', (_event, argv) => {
-    const queued = externalOpen.enqueue(argv);
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
-    if (queued) mainWindow.webContents.send(channel('externalOpen'));
+  app.on('second-instance', (_event, argv, _cwd, request) => {
+    const recognized = validChallenge(request);
+    const differentVersion = recognized && request.version !== APP_VERSION;
+    // Preserve legacy Open-with forwarding. A known request from a different
+    // new version is not opened in the wrong version; its launcher will warn.
+    const queued = !differentVersion && externalOpen.enqueue(argv);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+      if (queued) mainWindow.webContents.send(channel('externalOpen'));
+    }
+    if (recognized && !differentVersion && (argv?.[1] !== '--open-with' || queued)) {
+      void launchAck.acknowledge(request, APP_VERSION);
+    }
   });
 }
 
@@ -65,6 +100,9 @@ function safeName(input, defaultName) {
   if (typeof input !== 'string') return defaultName;
   const leaf = input.replace(/\\/g, '/').split('/').pop().replace(/[<>:"|?*\u0000-\u001f]/g, '_').trim().slice(0, 180);
   return leaf || defaultName;
+}
+function windowTitle(name,dirty=false) {
+  return (dirty ? '● ' : '') + safeName(name, '未命名.md') + ' - ' + APP_TITLE;
 }
 function defaultNameWithExtension(name, extensions, fallback) {
   const safe = safeName(name, fallback);
@@ -140,7 +178,7 @@ function assetRecord(filename) {
 }
 function updateTitle() {
   const tab = activeTabId ? openTabs.get(activeTabId) : currentDocument;
-  mainWindow.setTitle((documentDirty ? '● ' : '') + safeName(tab?.name, '未命名.md') + ' - ' + APP_NAME);
+  mainWindow.setTitle(windowTitle(tab?.name, documentDirty));
 }
 function setTabs(args) {
   if (!args || typeof args !== 'object' || !Array.isArray(args.tabs) || args.tabs.length > MAX_DRAFTS) {
@@ -524,7 +562,7 @@ function registerIpc() {
     if (result.record) remember(result.record);
     documentDirty = true;
     currentDocument = { path: result.info.path, name: result.info.name };
-    mainWindow.setTitle('● ' + safeName(result.info.name, '未命名.md') + ' - ' + APP_NAME);
+    mainWindow.setTitle(windowTitle(result.info.name, true));
     return result.info;
   });
 
@@ -720,7 +758,7 @@ function registerIpc() {
           editVersion: Number.isSafeInteger(args.editVersion) && args.editVersion >= 0 ? args.editVersion : 0
         } : null;
       const name = safeName(args.name, '未命名.md');
-      mainWindow.setTitle((documentDirty ? '● ' : '') + name + ' - ' + APP_NAME);
+      mainWindow.setTitle(windowTitle(name, documentDirty));
     } catch {}
   });
 }
@@ -784,7 +822,7 @@ function buildMenu() {
       { role: 'zoomIn', label: '放大' }, { role: 'zoomOut', label: '缩小' }, { role: 'resetZoom', label: '恢复缩放' }
     ] },
     { label: '帮助', submenu: [{ label: '关于 Markdown Studio', click: () => dialog.showMessageBox(mainWindow, {
-        type: 'info', title: APP_NAME, message: APP_NAME, detail: '离线 Markdown 编辑、预览和导出工具。\n版本 ' + app.getVersion()
+        type: 'info', title: APP_TITLE, message: APP_TITLE, detail: '离线 Markdown 编辑、预览和导出工具。\n版本 ' + APP_VERSION
       }) }] }
   ]));
 }
@@ -797,7 +835,7 @@ function createWindow(ses) {
   closeProbeReady = false;
   finishCloseProbe('deferred');
   mainWindow = new BrowserWindow({
-    title: APP_NAME,
+    title: APP_TITLE,
     width: 1280, height: 880, minWidth: 640, minHeight: 480,
     backgroundColor: '#ffffff',
     show: false,
@@ -816,6 +854,9 @@ function createWindow(ses) {
   });
   restrictContents(mainWindow.webContents);
   const win = mainWindow;
+  // The renderer's document title omits the native package version. Keep the
+  // real app version visible on every document, including dirty/recovered tabs.
+  win.on('page-title-updated', event => event.preventDefault());
   win.on('close', (event) => {
     if (allowCloseOnce) { allowCloseOnce = false; return; }
     // Once the UI registered the probe, never assume a cached clean IPC state:

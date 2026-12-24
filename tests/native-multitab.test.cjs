@@ -23,7 +23,7 @@ function launchHost(profile) {
   const handlers = new Map(), ipcMain = new EventEmitter(), ipcRenderer = new EventEmitter();
   const app = Object.assign(new EventEmitter(), {
     isPackaged:false, path:profile, requestSingleInstanceLock:()=>true,
-    quit:()=>{}, whenReady:()=>Promise.resolve(), setName(){}, getVersion:()=> '0.3-test',
+    quit:()=>{}, whenReady:()=>Promise.resolve(), setName(){}, getVersion:()=>require('../package.json').version,
     getPath(){return this.path;}, setPath(_key,p){this.path=p;}
   });
   ipcMain.handle=(name,handler)=>handlers.set(name,handler);

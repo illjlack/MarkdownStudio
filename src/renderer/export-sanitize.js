@@ -3,6 +3,9 @@ import DOMPurify from 'dompurify';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const MAX_DATA_URL = 32 * 1024 * 1024;
+// Explicit extensions are rebuilt from bounded inert media/download data.
+const MAX_MEDIA_BYTES = 32 * 1024 * 1024;
+const ATTACHMENT_EXT = /\.(?:png|jpe?g|gif|webp|bmp|ico|mp4|m4v|webm|txt|md|markdown|csv|tsv|log|json|zip|docx?|xlsx?|pptx?|odt|ods|odp|pdf|7z|rar|gz|tgz|tar)$/i;
 const RASTER_DATA = /^data:image\/(?:png|jpe?g|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/=\s]+$/i;
 const FONT_DATA = /^data:(?:font\/(?:woff2?|ttf|otf|collection)|application\/(?:font-woff2?|x-font-(?:woff2?|ttf|otf)|vnd\.ms-fontobject|octet-stream));base64,[A-Za-z0-9+/=\s]+$/i;
 const FRAGMENT = /^#[^\s"'()<>\\]+$/;
@@ -146,6 +149,103 @@ function stripInteractive(root) {
   });
 }
 
+
+function boundedMediaData(value, kind) {
+  if (typeof value !== 'string' || value.length > Math.ceil(MAX_MEDIA_BYTES / 3) * 4 + 100) return null;
+  const comma = value.indexOf(',');
+  if (comma < 0) return null;
+  const type = value.slice(0,comma).toLowerCase();
+  if (kind === 'video' ? !/^data:video\/(?:mp4|webm);base64$/.test(type)
+      : type !== 'data:application/octet-stream;base64') return null;
+  const base64 = value.slice(comma+1);
+  if (base64.length < 4 || base64.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return null;
+  const pad = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  const size = base64.length / 4 * 3 - pad;
+  return size > 0 && size <= MAX_MEDIA_BYTES ? { url:value,size } : null;
+}
+
+function safeDownloadName(raw) {
+  const name = String(raw || '').replace(/[\\/]/g,'/').split('/').pop()
+    .replace(/[<>:"|?*\u0000-\u001f\u007f]/g,'_').trim().replace(/[. ]+$/g,'');
+  return name && name.length <= 255 && !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(name) &&
+    ATTACHMENT_EXT.test(name) && !name.startsWith('.') ? name : null;
+}
+
+function mediaLabel(node, kind) {
+  const caption = node.querySelector('.mds-media-caption,.mds-video-caption,figcaption')?.textContent;
+  const name = node.getAttribute('data-asset-name') || node.getAttribute('download') ||
+    node.querySelector('video')?.getAttribute('aria-label') || '';
+  return String(caption || (kind==='attachment' ? node.textContent : '') || name || node.textContent || (kind==='video'?'本地视频':'附件')).trim().slice(0,300);
+}
+
+// DOMPurify deliberately excludes media elements and data: links globally.
+// Only the explicit renderer-owned extension can be rebuilt after purification.
+// Ignore arbitrary HTML <video>, <source>, <a href=data:...>, etc.
+function extractMedia(clone, format) {
+  clone.querySelectorAll('[data-export-media-slot]').forEach(n=>n.removeAttribute('data-export-media-slot'));
+  const slots = [];
+  for (const node of Array.from(clone.querySelectorAll('.mds-video,.mds-attachment'))) {
+    if (!clone.contains(node)) continue;
+    const kind = node.classList.contains('mds-video') ? 'video' : 'attachment';
+    if (!node.hasAttribute('data-asset-path') && !node.hasAttribute('data-asset-status')) continue;
+    const label = mediaLabel(node,kind);
+    const name = kind === 'attachment' ? safeDownloadName(node.getAttribute('download') || node.getAttribute('data-asset-name')) : null;
+    let data = null;
+    if (format==='html') {
+      const raw = kind === 'video' ? node.querySelector('video')?.getAttribute('src') : node.getAttribute('href');
+      data = boundedMediaData(raw,kind);
+      if (!data || (kind==='attachment' && !name)) {
+        throw new Error('无法生成完整离线 HTML：'+(kind==='video'?'视频':'附件')+'「'+label+'」不可用、未加载或超出内嵌限制。请重新导入有效的小文件（单项最多 32 MiB）。');
+      }
+    }
+    const placeholder = clone.ownerDocument.createElement('span');
+    const id = String(slots.push({ kind,label,name,data }) - 1);
+    placeholder.setAttribute('data-export-media-slot',id);
+    placeholder.textContent = label;
+    node.replaceWith(placeholder);
+  }
+  return slots;
+}
+
+function restoreMedia(wrapper, slots, format) {
+  const doc=wrapper.ownerDocument;
+  for (const placeholder of wrapper.querySelectorAll('[data-export-media-slot]')) {
+    const id=placeholder.getAttribute('data-export-media-slot');
+    const slot=/^\d+$/.test(id)?slots[Number(id)]:null;
+    if (!slot) { placeholder.removeAttribute('data-export-media-slot');continue; }
+    const {kind,label,name,data}=slot;
+    if (format==='pdf') {
+      const text=doc.createElement('span');
+      text.className='mds-export-media-placeholder';
+      text.textContent=(kind==='video'?'视频：':'附件：')+label+'（PDF 不包含可播放/可下载资源）';
+      placeholder.replaceWith(text);
+    } else if (kind==='video') {
+      const figure=doc.createElement('span');
+      figure.className='mds-video';
+      const video=doc.createElement('video');
+      video.setAttribute('src',data.url);
+      video.setAttribute('controls','');
+      video.setAttribute('preload','metadata');
+      video.setAttribute('playsinline','');
+      video.setAttribute('aria-label',label);
+      // No autoplay, no tracks, no script, no remote poster or source.
+      const caption=doc.createElement('span');
+      caption.className='mds-media-caption';
+      caption.textContent=label;
+      figure.append(video,caption);
+      placeholder.replaceWith(figure);
+    } else {
+      const link=doc.createElement('a');
+      link.className='mds-attachment';
+      link.setAttribute('href',data.url);
+      link.setAttribute('download',name);
+      // Data URI is application/octet-stream and only a user action downloads.
+      link.textContent=label || name;
+      placeholder.replaceWith(link);
+    }
+  }
+}
+
 function sanitizeResources(root, { allowSvgData = true } = {}) {
   for (const node of root.querySelectorAll('*')) {
     const tag = node.localName.toLowerCase();
@@ -210,16 +310,24 @@ const purify = (value, profiles) => DOMPurify.sanitize(value, {
   RETURN_DOM_FRAGMENT: true,
 });
 
-export function makeSafeDocumentFragment(container) {
+export function makeSafeDocumentFragment(container, {format='html'}={}) {
   if (!(container && container.cloneNode)) throw new TypeError('Valid rendered content is required');
   const clone = container.cloneNode(true);
   stripInteractive(clone);
+  // Preserve only explicitly hydrated media. Missing/oversized local
+  // assets cannot silently disappear from an offline HTML export.
+  const slots = extractMedia(clone,format);
+  if (format==='html') {
+    const missing = clone.querySelector('[data-asset-status="too-large"],[data-image-status="missing"][data-asset-path],[data-image-status="unavailable"][data-asset-path],[data-image-status="pending"][data-asset-path]');
+    if (missing) throw new Error('无法生成完整离线 HTML：本地图片「'+String(missing.textContent||missing.getAttribute('aria-label')||'图片').slice(0,150)+'」不可用或超过限制。请检查图片路径。');
+  }
   // The preview input is already sanitized. Repeat the security boundary
   // here because an HTML file will be opened in a normal browser.
   const cleaned = purify(clone.innerHTML, { html: true, svg: true, svgFilters: true, mathMl: true });
   const wrapper = container.ownerDocument.createElement('div');
   wrapper.append(cleaned);
   sanitizeResources(wrapper);
+  restoreMedia(wrapper,slots,format);
   return wrapper;
 }
 

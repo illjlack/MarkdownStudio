@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Markdown Studio</title>
 <link rel="stylesheet" href="app.css">
 </head>
@@ -23,7 +23,7 @@
   <div class="workspace-controls" role="toolbar" aria-label="工作区">
     <div class="segmented">
       <button data-testid="mode-editor" data-mode="editor" aria-pressed="false">源码</button>
-      <button data-testid="mode-live" data-mode="live" aria-pressed="false" title="实验模式：当前编辑块显示原文，其他简单 Markdown 语法原位呈现；复杂图表仍可在双栏预览">即时（实验）</button>
+      <button data-testid="mode-live" data-mode="live" aria-pressed="false" title="即时原位预览，编辑处保留 Markdown 原文；也可切换双栏">即时</button>
       <button data-testid="mode-split" data-mode="split" aria-pressed="true">双栏</button>
       <button data-testid="mode-reading" data-mode="reading" aria-pressed="false">阅读</button>
     </div>
@@ -31,6 +31,9 @@
     <button data-testid="export-pdf" data-action="exportPdf">PDF</button>
   </div>
 </header>
+<section class="document-tabs" aria-label="已打开的文档">
+  <div id="tab-list" role="tablist" aria-label="文档标签"></div>
+</section>
 <section class="docbar">
   <div class="document-name"><span data-testid="file-name" id="file-name">未命名.md</span><span class="dirty-dot" id="dirty-dot" hidden aria-label="未保存"></span></div>
   <div class="format-tools" id="format-tools" role="toolbar" aria-label="Markdown 编辑工具">
@@ -39,14 +42,34 @@
     <button data-format="heading" title="标题">H</button><button data-format="bold" title="粗体"><b>B</b></button><button data-format="italic" title="斜体"><i>I</i></button>
     <button data-format="list" title="列表">列表</button><button data-format="quote" title="引用">引用</button><button data-format="link" title="链接">链接</button>
     <button data-format="code" title="代码">代码</button><button data-format="table" title="表格">表格</button><button data-format="mermaid" title="Mermaid">流程图</button><button data-format="math" title="公式">公式</button>
+    <span class="separator"></span>
+    <button data-action="insertImage" data-testid="insert-image" title="插入本地图片（支持直接粘贴）">图片</button>
+    <button data-action="insertVideo" data-testid="insert-video" title="插入本地视频">视频</button>
+    <button data-action="insertAttachment" data-testid="insert-attachment" title="插入文件附件">附件</button>
     <span class="separator"></span><button data-action="find" title="查找">查找</button>
   </div>
-  <button type="button" id="outline-toggle" title="切换目录">目录</button>
+  <button type="button" id="outline-toggle" data-testid="sidebar-toggle" title="切换侧栏" aria-controls="outline-pane" aria-expanded="true">侧栏</button>
 </section>
 <main id="workspace" class="workspace mode-split" data-mode="split">
   <aside class="outline-pane" id="outline-pane">
-    <header>目录</header><nav id="outline" data-testid="outline" aria-label="文档目录"></nav>
+    <header class="sidebar-header">
+      <div class="sidebar-switch" role="group" aria-label="侧栏模式">
+        <button type="button" data-sidebar-mode="files" aria-pressed="false" data-testid="sidebar-files">文件</button>
+        <button type="button" data-sidebar-mode="outline" aria-pressed="true" data-testid="sidebar-outline">目录</button>
+      </div>
+    </header>
+    <nav id="outline" data-testid="outline" aria-label="文档目录"></nav>
+    <section id="folder-browser" class="folder-browser" aria-label="文件夹浏览" hidden>
+      <div class="folder-name" id="folder-name">尚未打开文件夹</div>
+      <div class="folder-tools">
+        <button type="button" data-action="openFolder" data-testid="open-folder" title="打开文件夹">打开</button>
+        <button type="button" data-action="refreshFolder" id="folder-refresh" data-testid="folder-refresh" title="刷新列表" disabled>刷新</button>
+        <button type="button" data-action="closeFolder" id="folder-close" data-testid="folder-close" title="关闭文件夹" disabled>关闭</button>
+      </div>
+      <nav id="file-tree" data-testid="file-tree" aria-label="工作区文件树"></nav>
+    </section>
   </aside>
+  <button type="button" id="sidebar-shade" class="sidebar-shade" aria-label="收起侧栏"></button>
   <section id="editor-pane" class="editor-pane">
     <div class="pane-label" id="editor-label">MARKDOWN <span>源文档</span></div>
     <div id="editor" data-testid="editor" class="editor"></div>

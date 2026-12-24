@@ -8,7 +8,10 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const files = require('./main/file-utils.cjs');
-const { SessionState } = require('./main/session-state.cjs');
+const { SessionState, MAX_DRAFTS, LEGACY_TAB, validateTabId } = require('./main/session-state.cjs');
+const { WorkspaceTree } = require('./main/workspace-tree.cjs');
+const { ExternalOpenQueue } = require('./main/external-open.cjs');
+const assets = require('./main/assets.cjs');
 
 const APP_NAME = 'Markdown Studio';
 const DIST = path.join(__dirname, '..', 'dist');
@@ -21,9 +24,17 @@ let mainWindow = null;
 let documentDirty = false;
 let currentDocument = null;
 let localState = null;
+const workspace = new WorkspaceTree();
+let multiMode = false;
+let openTabs = new Map();
+let activeTabId = null;
+const MAX_AUTHORIZED = MAX_DRAFTS + 8;
 let dialogBusy = false;
 let closeBusy = false;
 let allowCloseOnce = false;
+let closeProbeReady = false;
+let pendingCloseProbe = null;
+const CLOSE_PROBE_TIMEOUT_MS = 6000;
 const authorized = new Map();
 
 app.setName(APP_NAME);
@@ -32,15 +43,21 @@ if (process.env.MARKDOWN_STUDIO_USER_DATA) {
   const userData = files.validatePath(process.env.MARKDOWN_STUDIO_USER_DATA);
   app.setPath('userData', userData);
 }
-// The application manages one active document and one durable crash draft per
-// profile. Do not let parallel processes overwrite each other's recovery data.
+// Do not let parallel processes with the same profile overwrite each other's
+// durable recovery data.
+const externalOpen = new ExternalOpenQueue({ packaged: app.isPackaged });
 const ownsProfile = app.requestSingleInstanceLock();
 if (!ownsProfile) app.quit();
-else app.on('second-instance', () => {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.focus();
-});
+else {
+  externalOpen.enqueue(process.argv);
+  app.on('second-instance', (_event, argv) => {
+    const queued = externalOpen.enqueue(argv);
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+    if (queued) mainWindow.webContents.send(channel('externalOpen'));
+  });
+}
 
 function safeName(input, defaultName) {
   if (typeof input !== 'string') return defaultName;
@@ -58,25 +75,144 @@ function remember(record) {
   const key = files.fileKey(record.path);
   authorized.delete(key);
   authorized.set(key, record);
-  while (authorized.size > 8) authorized.delete(authorized.keys().next().value);
+  trimAuthorized();
   return files.toFileInfo(record);
 }
-async function rememberOpened(record) {
-  const info = remember(record);
+function trimAuthorized() {
+  const pinned = new Set([...openTabs.values()].flatMap((tab) => tab.path ? [files.fileKey(tab.path)] : []));
+  while (authorized.size > MAX_AUTHORIZED) {
+    const evict = [...authorized.keys()].find((key) => !pinned.has(key));
+    if (!evict) break;
+    authorized.delete(evict);
+  }
+}
+async function rememberOpened(record, { refresh = false } = {}) {
+  // Reopening an existing tab selects that editor: don't replace its original
+  // authorized baseline if another program changed the file in the meantime.
+  const pinned = !refresh && activeDocumentPath(record.path) && recordFor(record.path);
+  const info = pinned ? files.toFileInfo(pinned) : remember(record);
   // A corrupt or unavailable local recovery profile must not prevent opening
   // or saving a user-selected document.
   try { await localState.rememberRecent(record.path); } catch {}
   return info;
 }
-async function clearTicket() {
-  return localState.captureClear().catch(() => null);
+async function clearTicket(tabId = LEGACY_TAB) {
+  return localState.captureClear(tabId).catch(() => null);
 }
-async function grantClear(ticket) {
-  return localState.grantClear(ticket).catch(() => false);
+async function grantClear(ticket, tabId = LEGACY_TAB) {
+  return localState.grantClear(ticket, tabId).catch(() => false);
 }
 function recordFor(pathFromRenderer) {
   try { return authorized.get(files.fileKey(files.validatePath(pathFromRenderer))) || null; }
   catch { return null; }
+}
+function tabState(id = LEGACY_TAB) {
+  if (multiMode || id !== LEGACY_TAB) return openTabs.get(id) || null;
+  return currentDocument ? { id: LEGACY_TAB, ...currentDocument, dirty: documentDirty } :
+    { id: LEGACY_TAB, path: null, name: '未命名.md', dirty: documentDirty, editVersion: 0 };
+}
+function activeDocumentPath(filename) {
+  try {
+    const p = files.fileKey(files.validatePath(filename));
+    return multiMode ? [...openTabs.values()].some((tab) => tab.path && files.fileKey(tab.path) === p) :
+      Boolean(currentDocument?.path && files.fileKey(currentDocument.path) === p);
+  } catch { return false; }
+}
+function elsewhereOpen(filename, tabId) {
+  if (!multiMode) return false;
+  const key = files.fileKey(filename);
+  return [...openTabs.values()].some((tab) => tab.id !== tabId && tab.path && files.fileKey(tab.path) === key);
+}
+function tabRecord(args, tabId, { legacy = false } = {}) {
+  const record = recordFor(args.path);
+  if (!record) return null;
+  if (!legacy && (multiMode || tabId !== LEGACY_TAB)) {
+    const tab = tabState(tabId);
+    if (!tab?.path || files.fileKey(tab.path) !== files.fileKey(record.path)) return null;
+  }
+  return record;
+}
+function assetRecord(filename) {
+  const record = recordFor(filename);
+  return record && (!multiMode || activeDocumentPath(record.path)) ? record : null;
+}
+function updateTitle() {
+  const tab = activeTabId ? openTabs.get(activeTabId) : currentDocument;
+  mainWindow.setTitle((documentDirty ? '● ' : '') + safeName(tab?.name, '未命名.md') + ' - ' + APP_NAME);
+}
+function setTabs(args) {
+  if (!args || typeof args !== 'object' || !Array.isArray(args.tabs) || args.tabs.length > MAX_DRAFTS) {
+    throw new Error('无效的窗口标签页状态。');
+  }
+  const next = new Map();
+  const paths = new Set();
+  for (const tab of args.tabs) {
+    if (!tab || typeof tab !== 'object' || !Object.hasOwn(tab, 'id') || typeof tab.name !== 'string' || tab.name.length < 1 ||
+        tab.name.length > 255 || typeof tab.dirty !== 'boolean') throw new Error('无效的标签页信息。');
+    const id = validateTabId(tab.id);
+    const editVersion = tab.editVersion === undefined ? 0 : tab.editVersion;
+    if (!Number.isSafeInteger(editVersion) || editVersion < 0) throw new Error('无效的编辑版本。');
+    if (next.has(id)) throw new Error('重复的标签页。');
+    let p = null;
+    if (tab.path !== null) {
+      const rec = recordFor(tab.path);
+      if (!rec || path.basename(rec.path) !== tab.name || paths.has(files.fileKey(rec.path))) {
+        throw new Error('标签页文件未授权或重复打开。');
+      }
+      p = rec.path;
+      paths.add(files.fileKey(p));
+    }
+    next.set(id, { id, path: p, name: tab.name, dirty: tab.dirty, editVersion });
+  }
+  if (!Object.hasOwn(args, 'activeId')) throw new Error('活动标签页缺失。');
+  const active = next.size === 0 && args.activeId === null ? null : validateTabId(args.activeId);
+  if (next.size && !next.has(active)) throw new Error('活动标签页不存在。');
+  if (!next.size && active !== null) throw new Error('空窗口不能设置活动标签。');
+  multiMode = true;
+  openTabs = next;
+  activeTabId = active;
+  currentDocument = active ? next.get(active) : null;
+  documentDirty = [...next.values()].some((tab) => tab.dirty);
+  trimAuthorized();
+  updateTitle();
+  return true;
+}
+function finishCloseProbe(status) {
+  const probe = pendingCloseProbe;
+  if (!probe) return;
+  pendingCloseProbe = null;
+  clearTimeout(probe.timer);
+  probe.resolve(status);
+}
+function requestCloseSnapshot(win) {
+  if (!closeProbeReady) return Promise.resolve('legacy');
+  if (win.isDestroyed() || pendingCloseProbe) return Promise.resolve('deferred');
+  return new Promise((resolve) => {
+    const nonce = crypto.randomUUID();
+    const timer = setTimeout(() => finishCloseProbe('timeout'), CLOSE_PROBE_TIMEOUT_MS);
+    pendingCloseProbe = { nonce, win, resolve, timer };
+    try { win.webContents.send(channel('closeProbe'), nonce); }
+    catch { finishCloseProbe('timeout'); }
+  });
+}
+async function askForceClose() {
+  const answer = await dialog.showMessageBox(mainWindow, {
+    type: 'warning', title: '编辑器未响应',
+    message: '尚未取得最新编辑状态，不能确认文档已保存。',
+    detail: '建议取消并返回编辑器保存。强制退出会保留已写入的草稿，但最新编辑可能尚未得到保护。',
+    buttons: ['取消', '强制退出'], defaultId: 0, cancelId: 0, noLink: true
+  });
+  return answer.response === 1;
+}
+function tabSnapshot() {
+  return (multiMode ? [...openTabs.values()] : [tabState()]).map((tab) => ({
+    id: tab.id, path: tab.path, name: tab.name, dirty: tab.dirty, editVersion: tab.editVersion || 0
+  }));
+}
+function windowUnchanged(snapshot) { return JSON.stringify(tabSnapshot()) === JSON.stringify(snapshot); }
+function sameTabSnapshot(snapshot, tab) {
+  return tab && snapshot.id === tab.id && snapshot.path === tab.path && snapshot.name === tab.name &&
+    snapshot.dirty === tab.dirty && (snapshot.editVersion || 0) === (tab.editVersion || 0);
 }
 function authenticated(event) {
   if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) throw new Error('不允许的操作来源。');
@@ -135,12 +271,15 @@ async function exclusiveDialog(callback) {
   try { return await callback(); }
   finally { dialogBusy = false; }
 }
-async function confirmDiscard() {
+async function confirmDiscard(tabs = []) {
+  const names = tabs.slice(0, 8).map((tab) => '• ' + safeName(tab.name, '未命名.md'));
+  const more = tabs.length > names.length ? '\n… 另有 ' + (tabs.length - names.length) + ' 个标签页' : '';
   const result = await dialog.showMessageBox(mainWindow, {
     type: 'warning',
     title: '未保存的修改',
-    message: '当前文档尚未保存。',
-    detail: '如果继续，未保存的更改将丢失。选择取消可以返回编辑或先保存。',
+    message: tabs.length > 1 ? tabs.length + ' 个标签页尚未保存。' : '当前文档尚未保存。',
+    detail: (names.length ? names.join('\n') + more + '\n\n' : '') +
+      '如果继续，未保存的更改将丢失。选择取消可以返回编辑或先保存。',
     buttons: ['取消', '不保存'],
     defaultId: 0,
     cancelId: 0,
@@ -177,9 +316,9 @@ async function chooseDestination({ title, suggestedName, extensions, fallback })
     return dest;
   });
 }
-async function writeDestination(dest, bytes) {
+async function writeDestination(dest, bytes, guard = () => true) {
   return files.atomicWrite(dest.path, bytes, {
-    beforeCommit: () => files.destinationUnchanged(dest),
+    beforeCommit: async () => guard() && await files.destinationUnchanged(dest),
     exists: !!dest.stat,
     mode: dest.stat?.mode
   });
@@ -284,6 +423,36 @@ function registerIpc() {
     return rememberOpened(await files.readDocument(result.filePaths[0]));
   }));
 
+  ipcCall('drainExternalOpen', async () => {
+    const result = [];
+    for (const filename of externalOpen.drain()) {
+      try {
+        const record = await files.readDocument(filename, { canonicalOnly: true });
+        result.push(await rememberOpened(record));
+      } catch {
+        // The file was explicitly chosen through the OS, but was missing,
+        // redirected or unsupported by the time it was opened.
+        dialog.showErrorBox(APP_NAME, '无法打开：' + safeName(path.basename(filename), 'Markdown 文档'));
+      }
+    }
+    return result;
+  });
+  ipcCall('openFolder', () => exclusiveDialog(async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '打开 Markdown 文件夹', properties: ['openDirectory']
+    });
+    if (result.canceled || !result.filePaths?.[0]) return null;
+    return workspace.openRoot(result.filePaths[0]);
+  }));
+  ipcCall('refreshFolder', (rootPath) => workspace.refresh(rootPath));
+  ipcCall('openFolderFile', async (args) => {
+    try {
+      const record = await workspace.openDocument(args);
+      return record ? await rememberOpened(record) : null;
+    } catch { return null; }
+  });
+  ipcCall('closeFolder', (rootPath) => workspace.close(rootPath));
+
   ipcCall('listRecent', async () => localState.listRecent().catch(() => []));
   ipcCall('openRecent', async (requested) => {
     // Only a previously authorized canonical document path is eligible.
@@ -293,14 +462,47 @@ function registerIpc() {
     } catch { return null; }
   });
   ipcCall('saveDraft', async (args) => {
-    if (closeBusy || !args || typeof args !== 'object') return false;
+    if (!args || typeof args !== 'object') return false;
     try {
-      return await localState.saveDraft(args, args.path === null ? null : recordFor(args.path));
+      const tabId = validateTabId(args.tabId);
+      if (multiMode || tabId !== LEGACY_TAB) {
+        const tab = tabState(tabId);
+        if (!tab || tab.name !== args.name || (tab.path === null ? args.path !== null :
+            typeof args.path !== 'string' || files.fileKey(tab.path) !== files.fileKey(args.path))) return false;
+      }
+      return await localState.saveDraft(args, args.path === null ? null : tabRecord(args, tabId));
     } catch { return false; }
   });
-  ipcCall('clearDraft', async () => localState.clearDraft({
-    cleanCurrent: documentDirty ? null : currentDocument
-  }).catch(() => false));
+  ipcCall('clearDraft', async (requestedId) => {
+    try {
+      const tabId = validateTabId(requestedId);
+      const tab = tabState(tabId);
+      return await localState.clearDraft({ tabId, cleanCurrent: tab && !tab.dirty ? tab : null });
+    } catch { return false; }
+  });
+  ipcCall('recoverDrafts', async () => {
+    if (closeBusy || documentDirty) return [];
+    const results = await exclusiveDialog(() => localState.recoverDrafts(async (pending) => {
+      const sample = pending.slice(0, 8).map((item) => '• ' + safeName(item.name, '未命名.md'));
+      if (pending.length > sample.length) sample.push('… 另有 ' + (pending.length - sample.length) + ' 个草稿');
+      const answer = await dialog.showMessageBox(mainWindow, {
+        type: 'question', title: '恢复未保存的草稿',
+        message: '发现上次未保存的 ' + pending.length + ' 个草稿。',
+        detail: sample.join('\n') + '\n\n只恢复编辑器内容，不会修改原文件。若原文件已改变，恢复内容须另存。',
+        buttons: ['恢复全部草稿', '放弃全部草稿', '下次启动再恢复'],
+        defaultId: 0, cancelId: 2, noLink: true
+      });
+      return answer.response === 0 ? 'restore' : answer.response === 1 ? 'discard' : 'later';
+    }));
+    if (!results?.length) return [];
+    const tabs = [];
+    for (const result of results) {
+      if (result.record) remember(result.record);
+      tabs.push({ id: result.info.tabId, path: result.info.path, name: result.info.name, dirty: true });
+    }
+    setTabs({ activeId: tabs[0].id, tabs });
+    return results.map((result) => result.info);
+  });
   ipcCall('recoverDraft', async () => {
     if (closeBusy || documentDirty) return null;
     const result = await exclusiveDialog(() => localState.recoverDraft(async ({ name, updatedAt }) => {
@@ -324,14 +526,15 @@ function registerIpc() {
 
   ipcCall('saveFile', (args) => queueWrite(async () => {
     if (!args || typeof args !== 'object') throw new Error('无效的保存请求。');
-    const record = recordFor(args.path);
+    const tabId = validateTabId(args.tabId);
+    const record = tabRecord(args, tabId, { legacy: args.tabId === undefined });
     if (!record) throw new Error('目标文件未授权，必须从打开或另存为对话框选择。');
     const bytes = files.saveData(record, args.text);
-    const ticket = await clearTicket();
+    const ticket = await clearTicket(tabId);
     if (!await files.unchanged(record, args.mtimeMs)) return { conflict: true };
     // No write at all for unchanged documents (preserve bytes and timestamps).
     if (bytes.equals(record.bytes)) {
-      await grantClear(ticket);
+      await grantClear(ticket, tabId);
       return files.toFileInfo(record);
     }
     try {
@@ -340,8 +543,8 @@ function registerIpc() {
         exists: true,
         mode: record.stat.mode
       });
-      const info = await rememberOpened(await files.readDocument(record.path));
-      await grantClear(ticket);
+      const info = await rememberOpened(await files.readDocument(record.path), { refresh: true });
+      await grantClear(ticket, tabId);
       return info;
     } catch (e) {
       if (e instanceof files.ConflictError) return { conflict: true };
@@ -350,28 +553,102 @@ function registerIpc() {
   }));
   ipcCall('saveAs', async (args) => {
     if (!args || typeof args !== 'object') throw new Error('无效的另存请求。');
+    const tabId = validateTabId(args.tabId);
+    const tab = tabState(tabId);
+    if (args.tabId !== undefined && !tab) throw new Error('标签页已关闭。');
     const text = files.validateText(args.text);
     const dest = await chooseDestination({
       title: '另存 Markdown', suggestedName: args.suggestedName,
       extensions: [...files.DOC_EXTENSIONS], fallback: '未命名.md'
     });
     if (!dest) return null;
+    if (elsewhereOpen(dest.path, tabId)) return { conflict: true, openInAnotherTab: true };
     // Encoding is optional in the public contract, for UTF-16 callers.
     const format = { bom: args.bom === true, eol: files.normalizedEol(args.eol), encoding: files.normalizedEncoding(args.encoding) };
-    const source = args.sourcePath && recordFor(args.sourcePath);
+    const suppliedSource = args.sourcePath || (multiMode ? tab?.path : null);
+    const source = suppliedSource ? tabRecord({ path: suppliedSource }, tabId, { legacy: args.tabId === undefined }) : null;
+    if (suppliedSource && !source) throw new Error('原文档未授权或标签页已改变。');
     const bytes = source && source.text === files.normalize(text) ? source.bytes :
       files.encodeDocument(text, source || format);
     return queueWrite(async () => {
-      const ticket = await clearTicket();
-      await writeDestination(dest, bytes);
-      const info = await rememberOpened(await files.readDocument(dest.path));
-      await grantClear(ticket);
+      if (elsewhereOpen(dest.path, tabId)) return { conflict: true, openInAnotherTab: true };
+      const ticket = await clearTicket(tabId);
+      const txn = source ? await assets.migrateReferencedAssets(source, dest.path, text, {
+        destinationParentIdentity: dest.parentIdentity
+      }) : null;
+      try { await writeDestination(dest, bytes, () => !elsewhereOpen(dest.path, tabId)); }
+      catch (error) {
+        await txn?.rollback().catch(() => {});
+        if (error instanceof files.ConflictError) return { conflict: true, ...(elsewhereOpen(dest.path, tabId) ? { openInAnotherTab: true } : {}) };
+        throw error;
+      }
+      const info = await rememberOpened(await files.readDocument(dest.path), { refresh: true });
+      await grantClear(ticket, tabId);
       return info;
     });
   });
   ipcCall('readAsset', async (args) => {
     if (!args || typeof args !== 'object') return null;
-    return files.readLocalAsset(recordFor(args.docPath), args.relativePath);
+    return files.readLocalAsset(assetRecord(args.docPath), args.relativePath);
+  });
+  ipcCall('importAssets', async (args) => {
+    const rec = assetRecord(args?.documentPath);
+    const kind = args?.kind;
+    if (!rec || !['image', 'video', 'attachment'].includes(kind)) throw new Error('请先保存并打开目标 Markdown。');
+    const filters = [{
+      name: kind === 'image' ? '图片' : kind === 'video' ? '视频' : '附件',
+      extensions: assets.EXTENSIONS[kind].map((ext) => ext.slice(1))
+    }];
+    return exclusiveDialog(async () => {
+      const selected = await dialog.showOpenDialog(mainWindow, {
+        title: '选择要导入的' + (kind === 'image' ? '图片' : kind === 'video' ? '视频' : '附件'),
+        properties: ['openFile', 'multiSelections'], filters
+      });
+      if (selected.canceled || !selected.filePaths?.length) return [];
+      if (selected.filePaths.length > 16) throw new Error('一次最多导入 16 个文件。');
+      const results = [];
+      for (const filename of selected.filePaths) {
+        try { results.push(await assets.importAsset(rec, filename, kind)); }
+        catch (error) { results.push({ name: safeName(path.basename(filename), '附件'), error: String(error?.message || '无法导入文件。').slice(0, 300) }); }
+      }
+      return results;
+    });
+  });
+  ipcCall('importAssetBytes', async (args) => {
+    const rec = assetRecord(args?.documentPath);
+    const kind = args?.kind;
+    const data = args?.bytes;
+    if (!rec || !['image', 'video', 'attachment'].includes(kind) ||
+        typeof args?.name !== 'string' || args.name.length > 255 ||
+        !(data instanceof Uint8Array) || data.byteLength < 1 || data.byteLength > 20 * 1024 * 1024) {
+      throw new Error('无效的资产或文件过大。');
+    }
+    return assets.importAssetBytes(rec, Buffer.from(data), args.name, kind);
+  });
+  ipcCall('resolveAsset', async (args) => {
+    const rec = assetRecord(args?.documentPath);
+    if (!rec || !['image', 'video', 'attachment'].includes(args?.kind)) return null;
+    return assets.resolveAsset(rec, args.assetPath, args.kind);
+  });
+  ipcCall('readMedia', async (args) => {
+    const rec = assetRecord(args?.docPath);
+    if (!rec || !['video', 'attachment'].includes(args?.kind)) return null;
+    const resolved = await assets.resolveAsset(rec, args.relativePath, args.kind);
+    return resolved?.dataUrl || null;
+  });
+  ipcCall('saveAsset', async (args) => {
+    const rec = assetRecord(args?.documentPath);
+    if (!rec || !['image', 'video', 'attachment'].includes(args?.kind)) return null;
+    const item = await assets.readAssetForDownload(rec, args.assetPath, args.kind);
+    if (!item) return null;
+    const ext = path.extname(item.name).toLowerCase() || '.bin';
+    const dest = await chooseDestination({
+      title: '保存附件', suggestedName: item.name, extensions: [ext], fallback: '附件' + ext
+    });
+    if (!dest) return null;
+    if (activeDocumentPath(dest.path)) throw new Error('不能将附件覆盖到当前打开的 Markdown 文件。');
+    await queueWrite(() => writeDestination(dest, item.bytes, () => !activeDocumentPath(dest.path)));
+    return dest.path;
   });
   ipcCall('exportHtml', async (args) => {
     if (!args || typeof args !== 'object') throw new Error('无效的导出请求。');
@@ -397,23 +674,47 @@ function registerIpc() {
     clipboard.writeText(text);
     return true;
   });
-  ipcCall('confirmDiscard', async () => {
-    if (!documentDirty) return true;
+  ipcCall('confirmDiscard', async (requestedId) => {
+    let tabId;
+    try { tabId = validateTabId(requestedId); } catch { return false; }
+    const tab = tabState(tabId);
+    if (!tab) return false;
+    if (!tab.dirty) return true;
     if (dialogBusy || closeBusy) return false;
-    const discarded = (await exclusiveDialog(confirmDiscard)) === true;
-    if (discarded) await grantClear(await clearTicket());
-    return discarded;
+    const discarded = (await exclusiveDialog(() => confirmDiscard([tab]))) === true;
+    if (!discarded || !sameTabSnapshot(tab, tabState(tabId))) return false;
+    const ticket = await clearTicket(tabId);
+    if (!sameTabSnapshot(tab, tabState(tabId))) return false;
+    await grantClear(ticket, tabId);
+    return sameTabSnapshot(tab, tabState(tabId));
+  });
+  ipcMain.on(channel('setOpenTabs'), (event, args) => {
+    try { authenticated(event); setTabs(args); } catch {}
+  });
+  ipcMain.on(channel('closeProbeReady'), (event) => {
+    try { authenticated(event); closeProbeReady = true; } catch {}
+  });
+  ipcMain.on(channel('closeProbeAck'), (event, args) => {
+    try {
+      authenticated(event);
+      if (!pendingCloseProbe || pendingCloseProbe.win !== mainWindow || args?.nonce !== pendingCloseProbe.nonce) return;
+      if (!args.snapshot) return finishCloseProbe('deferred');
+      try { setTabs(args.snapshot); finishCloseProbe('ready'); }
+      catch { finishCloseProbe('deferred'); }
+    } catch {}
   });
   ipcMain.on(channel('setDocumentState'), (event, args) => {
     try {
       authenticated(event);
-      if (!args || typeof args !== 'object') return;
+      if (!args || typeof args !== 'object' || multiMode) return;
       documentDirty = args.dirty === true;
       // Remember the currently displayed document identity for undo-to-base
       // cleanup. An arbitrary renderer-supplied path does not confer access.
       const record = args.path === null ? null : recordFor(args.path);
       currentDocument = typeof args.name === 'string' && args.name.length <= 255 &&
-        (args.path === null || record) ? { name: args.name, path: record?.path ?? null } : null;
+        (args.path === null || record) ? { name: args.name, path: record?.path ?? null,
+          editVersion: Number.isSafeInteger(args.editVersion) && args.editVersion >= 0 ? args.editVersion : 0
+        } : null;
       const name = safeName(args.name, '未命名.md');
       mainWindow.setTitle((documentDirty ? '● ' : '') + name + ' - ' + APP_NAME);
     } catch {}
@@ -431,6 +732,8 @@ function buildMenu() {
     { label: '文件', submenu: [
       menuItem('新建', 'new', 'CmdOrCtrl+N'),
       menuItem('打开…', 'open', 'CmdOrCtrl+O'),
+      menuItem('打开文件夹…', 'openFolder', 'CmdOrCtrl+Shift+O'),
+      menuItem('关闭标签页', 'closeTab', 'CmdOrCtrl+W'),
       { type: 'separator' },
       menuItem('保存', 'save', 'CmdOrCtrl+S'),
       menuItem('另存为…', 'saveAs', 'CmdOrCtrl+Shift+S'),
@@ -462,6 +765,11 @@ function buildMenu() {
 function createWindow(ses) {
   documentDirty = false;
   currentDocument = null;
+  multiMode = false;
+  openTabs = new Map();
+  activeTabId = null;
+  closeProbeReady = false;
+  finishCloseProbe('deferred');
   mainWindow = new BrowserWindow({
     title: APP_NAME,
     width: 1280, height: 880, minWidth: 640, minHeight: 480,
@@ -484,20 +792,62 @@ function createWindow(ses) {
   const win = mainWindow;
   win.on('close', (event) => {
     if (allowCloseOnce) { allowCloseOnce = false; return; }
-    if (!documentDirty) return;
+    // Once the UI registered the probe, never assume a cached clean IPC state:
+    // a recent edit (including IME) may still be in transit to the main process.
+    if (!closeProbeReady && !documentDirty) return;
     event.preventDefault();
     if (closeBusy || dialogBusy) return;
     closeBusy = true;
-    confirmDiscard().then(async (discard) => {
-      if (discard && !win.isDestroyed()) {
-        await grantClear(await clearTicket());
-        await localState.clearDraft().catch(() => false);
-        allowCloseOnce = true;
-        win.close();
+    const defer = (reason = 'changed') => {
+      const safeReason = ['cancelled','changed','busy','timeout'].includes(reason) ? reason : 'changed';
+      if (!win.isDestroyed()) win.webContents.send(channel('closeDeferred'), safeReason);
+    };
+    const finish = () => {
+      if (win.isDestroyed()) return;
+      allowCloseOnce = true;
+      win.close();
+    };
+    (async () => {
+      const latest = await requestCloseSnapshot(win);
+      if (win.isDestroyed()) return;
+      if (latest === 'timeout') {
+        // No latest snapshot: do not clear any recoverable data. Force quit
+        // requires a new explicit user decision and defaults to cancellation.
+        if (await askForceClose()) finish();
+        else defer('timeout');
+        return;
       }
-    }).catch(() => {}).finally(() => { closeBusy = false; });
+      if (latest === 'deferred') return defer('busy');
+      if (!documentDirty) return finish();
+      const snapshot = tabSnapshot();
+      const dirtyTabs = snapshot.filter((tab) => tab.dirty);
+      const unchanged = () => !win.isDestroyed() && windowUnchanged(snapshot);
+      const discard = await confirmDiscard(dirtyTabs);
+      if (win.isDestroyed()) return;
+      if (!discard) return defer('cancelled');
+      if (!unchanged()) return defer();
+      // Reconfirm the renderer's *latest state*, not user consent, after modal
+      // confirmation. No second discard question or stale draft erasure.
+      const recheck = await requestCloseSnapshot(win);
+      if (!['ready', 'legacy'].includes(recheck)) return defer(recheck === 'timeout' ? 'timeout' : 'busy');
+      if (!unchanged()) return defer();
+      const tickets = new Map(await Promise.all(dirtyTabs.map(async ({id}) => [id, await clearTicket(id)])));
+      if (!unchanged()) return defer();
+      const cleared = await localState.clearConfirmedTabs(dirtyTabs.map((tab) => tab.id), {
+        tickets, guard: unchanged
+      }).catch(() => false);
+      if (!cleared || !unchanged()) return defer();
+      finish();
+    })().catch(defer).finally(() => { closeBusy = false; });
   });
-  win.on('closed', () => { if (mainWindow === win) mainWindow = null; authorized.clear(); });
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+    closeProbeReady = false;
+    finishCloseProbe('deferred');
+    authorized.clear();
+    openTabs.clear();
+    void workspace.revoke();
+  });
   win.once('ready-to-show', () => { if (!win.isDestroyed()) win.show(); });
   win.loadFile(INDEX).catch((error) => {
     // Display a useful local build error instead of navigating to a remote page.

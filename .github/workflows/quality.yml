@@ -1,0 +1,50 @@
+name: Release quality checks
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Check production dependencies
+        run: npm audit --omit=dev --audit-level=high
+      - name: Build
+        run: npm run build
+      - name: Select browser
+        shell: pwsh
+        run: |
+          $browser = @(
+            "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+            "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+            "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
+          ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $browser) { throw "Chrome or Edge unavailable" }
+          "QA_CHROMIUM_EXE=$browser" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Run release gate on Windows
+        run: node tests/qa-suite.cjs --desktop
+      - name: Build Windows portable package
+        run: npm run package
+      - name: Verify actual packaged Windows executable
+        shell: pwsh
+        run: |
+          $exes = @(Get-ChildItem -LiteralPath release -Recurse -File -Filter MarkdownStudio.exe)
+          if ($exes.Count -ne 1) { throw "Expected exactly one packaged executable" }
+          node tests/smoke.cjs --packed $exes[0].FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

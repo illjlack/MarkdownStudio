@@ -1,22 +1,46 @@
-import { StateEffect } from '@codemirror/state';
+import { isolateHistory } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
+import { createRichBlockField, richBlockNavigation, richBlockCandidate, touchedLines, intersects, liveRefresh, liveInvalidateAssets } from './live-blocks.js';
+export { liveInvalidateAssets } from './live-blocks.js';
 
-// Experimental, reversible live editing. The only source of truth is the
-// EditorState document. This module neither parses HTML nor rewrites Markdown;
-// it gives *inactive* simple syntax nodes a reading-style appearance. All
-// syntax in touched blocks stays visible as ordinary editable source.
-const refresh = StateEffect.define();
+// Reversible live editing: EditorState.doc is the only source. Decorations
+// give inactive syntax a reading appearance; touched blocks reveal source.
+export const liveMathGrammar = {
+  defineNodes:['InlineMath'],
+  parseInline:[{
+    name:'InlineMath', before:'Emphasis',
+    parse(cx,next,pos) {
+      if (next!==36 || cx.char(pos+1)===36 || cx.char(pos-1)===36 ||
+          pos+1>=cx.end || /\s/.test(cx.slice(pos+1,pos+2))) return -1;
+      for (let q=pos+1; q<cx.end && q-pos<=10000; q++) {
+        const char=cx.char(q);
+        if (char===10 || char===13) return -1;
+        if (char!==36) continue;
+        let n=0;
+        for (let p=q-1;p>=pos && cx.char(p)===92;p--) n++;
+        if (n%2) continue;
+        if (q<=pos+1 || /\s/.test(cx.slice(q-1,q)) || cx.char(q+1)===36 ||
+            /\d/.test(cx.slice(q+1,q+2))) return -1;
+        return cx.addElement(cx.elt('InlineMath',pos,q+1));
+      }
+      return -1;
+    },
+  }],
+};
 const hide = Decoration.replace({});
 const styled = {
   strong: Decoration.mark({ class: 'cm-live-strong' }),
   emphasis: Decoration.mark({ class: 'cm-live-emphasis' }),
   code: Decoration.mark({ class: 'cm-live-inline-code' }),
+  strike: Decoration.mark({ class: 'cm-live-strike' }),
+  link: Decoration.mark({ class: 'cm-live-link' }),
 };
 const headings = Array.from({ length: 6 }, (_, i) =>
   Decoration.line({ class: 'cm-live-heading cm-live-h' + (i + 1) }));
 const rawLine = Decoration.line({ class: 'cm-live-raw-line' });
 const orderedMark = Decoration.mark({ class: 'cm-live-list-mark' });
+const quoteLine = Decoration.line({class:'cm-live-quote'});
 
 class Bullet extends WidgetType {
   eq(other) { return other instanceof Bullet; }
@@ -36,17 +60,6 @@ function children(node) {
   const result = [];
   for (let child = node.firstChild; child; child = child.nextSibling) result.push(child);
   return result;
-}
-
-function touchedLines(state) {
-  return state.selection.ranges.map(range => ({
-    from: state.doc.lineAt(range.from).from,
-    to: state.doc.lineAt(range.to).to,
-  }));
-}
-
-function intersects(node, ranges) {
-  return ranges.some(range => node.from <= range.to && node.to >= range.from);
 }
 
 function addHidden(ranges, from, to) {
@@ -98,25 +111,84 @@ function addHeading(ranges, node, state, level, reveal) {
   if (contentTo < node.to) addHidden(ranges, contentTo, node.to);
 }
 
-function simpleListMarker(node, state) {
-  const kids = children(node);
-  const marker = kids[0];
-  const paragraph = kids[1];
-  // Nested, multiline, task or non-paragraph list items retain their source.
-  if (kids.length !== 2 || marker.name !== 'ListMark' || paragraph.name !== 'Paragraph' ||
-      state.doc.lineAt(node.from).number !== state.doc.lineAt(node.to).number ||
-      /^\[[ xX]\](?:[ \t]|$)/.test(state.doc.sliceString(paragraph.from, paragraph.to))) return null;
-  return marker;
+class TaskBox extends WidgetType {
+  constructor(from,source) {super();this.from=from;this.source=source;}
+  eq(other) {return other instanceof TaskBox && this.from===other.from && this.source===other.source;}
+  toDOM(view) {
+    const button=view.dom.ownerDocument.createElement('button');
+    const checked=/[xX]/.test(this.source);
+    button.className='cm-live-task-box'+(checked?' is-checked':'');
+    button.type='button';
+    button.textContent=checked?'✓':'';
+    button.setAttribute('aria-label', checked?'取消完成':'标记完成');
+    button.setAttribute('role','checkbox');
+    button.setAttribute('aria-checked',String(checked));
+    button.setAttribute('contenteditable','false');
+    button.addEventListener('mousedown',event=>event.preventDefault());
+    button.addEventListener('click',event=>{
+      event.preventDefault();event.stopPropagation();
+      if(view.composing||view.compositionStarted||view.state.doc.sliceString(this.from,this.from+3)!==this.source)return;
+      view.dispatch({
+        changes:{from:this.from+1,to:this.from+2,insert:checked?' ':'x'},
+        annotations:isolateHistory.of('full'),userEvent:'input.task',
+      });
+      view.focus();
+    });
+    return button;
+  }
+  ignoreEvent() {return true;}
 }
 
-function addListMarker(ranges, marker, state) {
-  const markerText = state.doc.sliceString(marker.from, marker.to);
-  ranges.push((/^[-+*]$/.test(markerText) ? bullet : orderedMark).range(marker.from, marker.to));
+function addListMarker(ranges,node,state) {
+  const kids=children(node), marker=kids[0];
+  if(!marker||marker.name!=='ListMark')return false;
+  const markerText=state.doc.sliceString(marker.from,marker.to);
+  const isBullet=/^[-+*]$/.test(markerText);
+  const task=kids[1]?.name==='Task'?kids[1].firstChild:null;
+  if(task?.name==='TaskMarker' && /^\[[ xX]\]$/.test(state.doc.sliceString(task.from,task.to))) {
+    if(isBullet)addHidden(ranges,marker.from,task.from);
+    else ranges.push(orderedMark.range(marker.from,marker.to));
+    ranges.push(Decoration.replace({widget:new TaskBox(task.from,state.doc.sliceString(task.from,task.to))}).range(task.from,task.to));
+  } else ranges.push((isBullet?bullet:orderedMark).range(marker.from,marker.to));
+  return true;
+}
+
+function addQuoteLines(ranges,seen,node,view,viewport) {
+  const doc=view.state.doc;
+  const from=doc.lineAt(Math.max(node.from,viewport.from)).number;
+  const to=doc.lineAt(Math.min(node.to,viewport.to)).number;
+  for(let n=from;n<=to;n++){
+    const key='quote-line:'+n;
+    if(!seen.has(key)){seen.add(key);ranges.push(quoteLine.range(doc.line(n).from));}
+  }
+}
+
+function addQuoteMark(ranges,node,state) {
+  let to=node.to;
+  const next=state.doc.sliceString(to,Math.min(to+1,state.doc.length));
+  if(/[ \t]/.test(next))to++;
+  addHidden(ranges,node.from,to);
+}
+
+function addLink(ranges,node,state) {
+  const kids=children(node), marks=kids.filter(c=>c.name==='LinkMark');
+  const first=marks[0], close=marks[1], last=marks.at(-1);
+  const url=kids.find(c=>c.name==='URL');
+  if(url&&/^<?attachment:/i.test(state.doc.sliceString(url.from,url.to)))return false;
+  if(!first||!close||!last||!url||
+     state.doc.sliceString(first.from,first.to)!=='['||
+     state.doc.sliceString(close.from,close.to)!==']'||
+     state.doc.sliceString(last.from,last.to)!==')'||
+     first.from!==node.from||last.to!==node.to||first.to>=close.from)return false;
+  addHidden(ranges,first.from,first.to);
+  ranges.push(styled.link.range(first.to,close.from));
+  addHidden(ranges,close.from,node.to);
+  return true;
 }
 
 function addRawLines(ranges, seen, node, view, viewport) {
-  // Multi-line blocks aren't visually collapsed in this experimental mode.
-  // Keep fences, code, and tables literal; make the raw structure easier to read.
+  // Active and unsupported complex blocks retain source and fixed-width
+  // styling while their inactive, isolated counterparts use rich widgets.
   const doc = view.state.doc;
   const start = doc.lineAt(Math.max(node.from, viewport.from)).number;
   const end = doc.lineAt(Math.min(node.to, viewport.to)).number;
@@ -151,32 +223,40 @@ export function liveEditDecorations(view) {
         };
         // Preserve literal source for constructs not safely representable as
         // inline decorations. Also don't decorate their descendants.
-        if (name === 'FencedCode' || name === 'CodeBlock' || name === 'Table' ||
-            /^SetextHeading/.test(name)) {
-          addRawLines(output, seen, node, view, viewport);
+        if (name==='FencedCode'||name==='CodeBlock'||name==='Table'||/^SetextHeading/.test(name)) {
+          if (!richBlockCandidate(node,state) || intersects(node,active)) addRawLines(output,seen,node,view,viewport);
           return false;
         }
-        if (['Blockquote', 'HTMLBlock', 'CommentBlock', 'ProcessingInstructionBlock',
-             'LinkReference', 'Link', 'Image', 'Autolink', 'InlineHTML', 'Entity'].includes(name)) {
+        if (['HTMLBlock','CommentBlock','ProcessingInstructionBlock',
+             'LinkReference','Image','InlineMath','Autolink','InlineHTML','Entity'].includes(name)) return false;
+        if (name==='Blockquote') {
+          // Quotes containing another quote retain literal prefixes; simple
+          // quotes can safely conceal each recognized QuoteMark.
+          if (intersects(node,active)||children(node).some(child=>child.name==='Blockquote'))return false;
+          addQuoteLines(output,seen,node,view,viewport);
+        } else if(name==='QuoteMark'){
+          if(once())addQuoteMark(output,node,state);
           return false;
         }
         // Reveal the entire touched paragraph, heading or list item, not only
         // the selected inline token. A range crossing blocks reveals them all.
-        if ((name === 'Paragraph' || name === 'ListItem') && intersects(node, active)) return false;
+        if ((name==='Paragraph'||name==='ListItem') && intersects(node,active))return false;
+        if(name==='Paragraph'&&richBlockCandidate(node,state))return false;
         const heading = /^ATXHeading([1-6])$/.exec(name);
         if (heading) {
           const reveal = intersects(node, active);
           if (once()) addHeading(output, node, state, Number(heading[1]), reveal);
           if (reveal) return false;
         } else if (name === 'ListItem') {
-          // This restriction also keeps nested/complex list subtrees raw.
-          const marker = simpleListMarker(node, state);
-          if (!marker) return false;
-          if (once()) addListMarker(output, marker, state);
+          if(once())addListMarker(output,node,state);
         } else if (name === 'StrongEmphasis') {
           if (once()) addInline(output, node, state, 'strong', 'EmphasisMark');
         } else if (name === 'Emphasis') {
           if (once()) addInline(output, node, state, 'emphasis', 'EmphasisMark');
+        } else if (name==='Strikethrough') {
+          if(once())addInline(output,node,state,'strike','StrikethroughMark');
+        } else if (name==='Link') {
+          if(once()&&!addLink(output,node,state))return false;
         } else if (name === 'InlineCode') {
           if (once()) addInline(output, node, state, 'code', 'CodeMark');
           return false;
@@ -205,7 +285,7 @@ const livePlugin = ViewPlugin.fromClass(class {
     }
     if (update.docChanged || update.selectionSet || update.viewportChanged ||
         syntaxTree(update.state) !== syntaxTree(update.startState) ||
-        update.transactions.some(tr => tr.effects.some(effect => effect.is(refresh)))) {
+        update.transactions.some(tr => tr.effects.some(effect => (effect.is(liveRefresh)||effect.is(liveInvalidateAssets))))) {
       this.decorations = liveEditDecorations(update.view);
     }
   }
@@ -227,7 +307,7 @@ const livePlugin = ViewPlugin.fromClass(class {
         if (++attempts <= 8) this.timer = setTimeout(requestRefresh, 32);
         return;
       }
-      this.view.dispatch({ effects: refresh.of(null) });
+      this.view.dispatch({ effects: liveRefresh.of(null) });
     };
     this.timer = setTimeout(requestRefresh, 0);
   }
@@ -274,6 +354,30 @@ const liveTheme = EditorView.theme({
   '.cm-live-h6': { fontSize: '15px', color: '#555' },
   '.cm-live-strong': { fontWeight: '650', color: 'inherit' },
   '.cm-live-emphasis': { fontStyle: 'italic', color: 'inherit' },
+  '.cm-live-strike': {textDecoration:'line-through'},
+  '.cm-live-link': {textDecoration:'underline',textDecorationColor:'#bcbcbc',textUnderlineOffset:'3px'},
+  '.cm-live-quote': {borderLeft:'3px solid #d2d2d2',paddingLeft:'14px',color:'#4d4d4d'},
+  '.cm-live-task-box': {display:'inline-flex',alignItems:'center',justifyContent:'center',
+    width:'1em',height:'1em',padding:'0',marginRight:'.15em',border:'1px solid #aaa',borderRadius:'3px',
+    fontSize:'.9em',lineHeight:'1',verticalAlign:'-.05em',color:'#444',background:'#fff',cursor:'pointer'},
+  '.cm-live-task-box.is-checked': {background:'#f1f1f1'},
+  '.cm-live-rich-block': {position:'relative',maxWidth:'100%',minWidth:'0',whiteSpace:'normal',
+    cursor:'text',margin:'6px 0'},
+  '.cm-live-rich-content': {width:'100%',maxWidth:'none',minWidth:'0',boxSizing:'border-box',
+    padding:'0',margin:'0',whiteSpace:'normal',fontFamily:'inherit',background:'transparent'},
+  '.cm-live-block-loading': {margin:'0',padding:'8px',border:'1px solid #eee',background:'#fafafa',
+    borderRadius:'4px',fontSize:'.9em',whiteSpace:'pre-wrap',overflowWrap:'anywhere'},
+  '.cm-live-edit-block': {position:'absolute',zIndex:1,top:'0',right:'0',padding:'3px 8px',
+    border:'1px solid #ddd',borderRadius:'4px',fontFamily:'inherit',fontSize:'12px',color:'#444',
+    background:'#fff',opacity:'0',cursor:'pointer'},
+  '.cm-live-rich-block:hover .cm-live-edit-block, .cm-live-rich-block:focus-within .cm-live-edit-block': {opacity:'1'},
+  '.cm-live-rich-block[data-kind=fenced-code] pre': {maxHeight:'min(65vh, 720px)',overflow:'auto'},
+  '.cm-live-inline-rich': {display:'inline',whiteSpace:'normal',cursor:'text'},
+  '.cm-live-inline-loading': {fontFamily:'monospace',background:'#f4f4f4',fontSize:'.9em'},
+  '.cm-live-inline-rich .cm-live-rich-content, .cm-live-inline-rich .cm-live-rich-content p': {
+    display:'inline',width:'auto',padding:'0',margin:'0',containerType:'normal'},
+  '.cm-live-inline-rich img': {maxWidth:'min(12em, 100%)',maxHeight:'8em',verticalAlign:'middle'},
+
   '.cm-live-inline-code': {
     backgroundColor: '#f4f4f4',
     borderRadius: '4px',
@@ -287,7 +391,8 @@ const liveTheme = EditorView.theme({
   '.cm-live-raw-line': { fontFamily: '"Cascadia Code", Consolas, monospace', fontSize: '0.9em' },
 });
 
-/** Mount via a Compartment, off by default. Safe to remove without editing. */
-export function liveEditExtension() {
-  return [liveTheme, livePlugin, EditorView.editorAttributes.of({ class: 'cm-live-edit' })];
+/** Mount via a Compartment. Removing it never alters source or history. */
+export function liveEditExtension(interaction={}) {
+  const field=createRichBlockField(interaction);
+  return [liveTheme,field,richBlockNavigation(field),livePlugin,EditorView.editorAttributes.of({class:'cm-live-edit'})];
 }

@@ -3,17 +3,33 @@ import {
   EditorView, drawSelection, dropCursor, highlightActiveLine,
   highlightActiveLineGutter, keymap, lineNumbers, placeholder,
 } from '@codemirror/view';
-import { defaultHighlightStyle, indentOnInput, syntaxHighlighting } from '@codemirror/language';
+import { defaultHighlightStyle, indentOnInput, StreamLanguage, syntaxHighlighting } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { javascriptLanguage, typescriptLanguage, jsxLanguage, tsxLanguage } from '@codemirror/lang-javascript';
+import { cssLanguage } from '@codemirror/lang-css';
+import { htmlLanguage } from '@codemirror/lang-html';
+import { pythonLanguage } from '@codemirror/lang-python';
+import { jsonLanguage } from '@codemirror/lang-json';
+import { cppLanguage } from '@codemirror/lang-cpp';
+import { shell } from '@codemirror/legacy-modes/mode/shell';
 import {
   defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory, redo, undo,
 } from '@codemirror/commands';
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
-import { liveEditExtension } from './live-edit.js';
+import { liveEditExtension, liveInvalidateAssets, liveMathGrammar } from './live-edit.js';
 
 // Markdown is the canonical document. Loading another file resets the previous
 // history and never reports a programmatic replacement as a user edit.
 const programmaticLoad = Annotation.define();
+const shellLanguage=StreamLanguage.define(shell);
+const codeLanguages = new Map([
+  ['js',javascriptLanguage],['javascript',javascriptLanguage],['mjs',javascriptLanguage],['cjs',javascriptLanguage],
+  ['ts',typescriptLanguage],['typescript',typescriptLanguage],['jsx',jsxLanguage],['tsx',tsxLanguage],
+  ['css',cssLanguage],['html',htmlLanguage],['xml',htmlLanguage],['py',pythonLanguage],['python',pythonLanguage],
+  ['json',jsonLanguage],['c',cppLanguage],['cpp',cppLanguage],['c++',cppLanguage],['h',cppLanguage],
+  ['sh',shellLanguage],['bash',shellLanguage],['shell',shellLanguage],['zsh',shellLanguage],
+]);
+const languageForFence = info => codeLanguages.get(String(info).trim().toLowerCase().split(/\s+/)[0]) || null;
 const BACKTICK = String.fromCharCode(96);
 const lf = (value) => String(value ?? '').replace(/\r\n?/g, '\n');
 const bound = (number, minimum, maximum) => Math.min(maximum, Math.max(minimum, number));
@@ -132,9 +148,12 @@ function applyLinePrefix(view, pattern, prefix) {
 }
 
 function fenceFor(text) {
-  const longest = [...text.matchAll(new RegExp(BACKTICK + '+', 'g'))].reduce(
-    (maximum, match) => Math.max(maximum, match[0].length), 0,
-  );
+  // Stream matches rather than materializing a huge array for a long
+  // selection with many backticks.
+  let longest = 0;
+  for (const match of text.matchAll(new RegExp(BACKTICK + '+', 'g'))) {
+    longest = Math.max(longest, match[0].length);
+  }
   return BACKTICK.repeat(Math.max(3, longest + 1));
 }
 
@@ -220,11 +239,12 @@ function formatMarkdown(view, kind) {
 }
 
 /** Selection callbacks receive (line, column, offset), with 1-based line/column. */
-export function createEditor(container, { onChange, onSelectionChange, liveEdit = false } = {}) {
+export function createEditor(container, { onChange, onSelectionChange, liveEdit = false, resolveAsset, resolveMedia, saveAttachment, assetScope } = {}) {
   if (!container || typeof container.appendChild !== 'function') {
     throw new TypeError('createEditor requires a DOM container');
   }
   let view;
+  const snapshots = new WeakMap();
   const liveMode = new Compartment();
   let liveEnabled = !!liveEdit;
   let destroyed = false;
@@ -232,6 +252,13 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
   let compositionTimer = null;
   let pendingUserEdit = false;
   let lastText = '';
+  // Stable closure for all per-tab EditorStates from this facade. Widgets
+  // are mounted only in live mode and stale rendering stops on destroy.
+  const liveExtensions = liveEditExtension({
+    resolveAsset, resolveMedia, saveAttachment, assetScope,
+    isComposing: () => composing || !!view?.compositionStarted || !!view?.composing,
+    destroyed: () => destroyed,
+  });
 
   const clearTimer = () => {
     if (compositionTimer !== null) clearTimeout(compositionTimer);
@@ -271,7 +298,7 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     highlightActiveLine(),
     highlightSelectionMatches(),
     search({ top: false }),
-    markdown({ base: markdownLanguage }),
+    markdown({ base: markdownLanguage, codeLanguages: languageForFence, extensions: liveMathGrammar }),
     syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
     EditorView.lineWrapping,
     placeholder('在这里编写 Markdown...'),
@@ -286,6 +313,42 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
       ...searchKeymap, ...historyKeymap, ...defaultKeymap, indentWithTab,
     ]),
     EditorView.domEventHandlers({
+      beforeinput(event,editor) {
+        // Chromium's plaintext contenteditable converts a multiline insertText
+        // into DOM blocks. At an existing trailing empty line CodeMirror's
+        // native DOM reconciliation can collapse the first inserted newline,
+        // even in plain source mode. This event carries the exact committed
+        // text, so handle only this unambiguous, cancelable operation as a
+        // normal input transaction. IME, ordinary keys, Enter, paste, drop,
+        // deletes and replacement/spellcheck input keep CodeMirror's own paths.
+        if(!event.cancelable||event.defaultPrevented||event.inputType!=='insertText'||
+           event.isComposing||composing||editor.composing||editor.compositionStarted||
+           !editor.hasFocus||editor.state.selection.ranges.length!==1||
+           typeof event.data!=='string'||!/[\r\n]/.test(event.data))return false;
+        const ranges=event.getTargetRanges?.()||[],selection=editor.state.selection.main;
+        try{
+          if(ranges.length){
+            if(ranges.length!==1)return false;
+            const range=ranges[0];
+            if(editor.posAtDOM(range.startContainer,range.startOffset)!==selection.from||
+               editor.posAtDOM(range.endContainer,range.endOffset)!==selection.to)return false;
+          }else{
+            // An empty target-range list is common for native text input.
+            // Only trust the single CM selection if the actual DOM caret/
+            // selection maps to exactly the same source positions.
+            const dom=editor.root.getSelection?.()||editor.dom.ownerDocument.getSelection();
+            if(!dom?.anchorNode||!dom.focusNode||
+               !editor.contentDOM.contains(dom.anchorNode)||!editor.contentDOM.contains(dom.focusNode)||
+               editor.posAtDOM(dom.anchorNode,dom.anchorOffset)!==selection.anchor||
+               editor.posAtDOM(dom.focusNode,dom.focusOffset)!==selection.head)return false;
+          }
+        }catch{return false;}
+        const transaction=editor.state.update({...editor.state.replaceSelection(lf(event.data)),
+          userEvent:'input.type',scrollIntoView:true});
+        editor.dispatch(transaction);
+        event.preventDefault();
+        return true;
+      },
       compositionstart() {
         composing = true;
         clearTimer();
@@ -335,18 +398,75 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     doc: text,
     // Place the optional reading theme first so it can override source-only
     // presentation settings without changing the source editor extensions.
-    extensions: [liveMode.of(liveEnabled ? liveEditExtension() : []), ...extensions],
+    extensions: [liveMode.of(liveEnabled ? liveExtensions : []), ...extensions],
   });
   view = new EditorView({ state: createState(''), parent: container });
 
   function requireAlive() {
     if (destroyed) throw new Error('Markdown editor has been destroyed');
   }
+  const busyComposition = () => composing || view.composing || view.compositionStarted || pendingUserEdit;
 
   return {
     getText() {
       requireAlive();
       return view.state.doc.toString();
+    },
+    isInputPending() {
+      requireAlive();
+      return busyComposition();
+    },
+    getSelection() {
+      requireAlive();
+      const {from,to,anchor,head} = view.state.selection.main;
+      return {from,to,anchor,head};
+    },
+    // Handles are local to this facade; app owns their lifetime and tab IDs.
+    // Keeping the actual EditorState preserves per-tab Undo/Redo, not just text.
+    captureState() {
+      requireAlive();
+      if (busyComposition()) return null;
+      const handle = Object.freeze({});
+      snapshots.set(handle, { state: view.state, scroll: view.scrollSnapshot(), live: liveEnabled });
+      return handle;
+    },
+    restoreState(handle) {
+      requireAlive();
+      if (busyComposition() || !handle || typeof handle !== 'object') return false;
+      const snapshot = snapshots.get(handle);
+      if (!snapshot) return false;
+      // View choice is global, whereas selection and history belong to a tab.
+      // Compartment reconfiguration changes no source/history.
+      const effects=[liveInvalidateAssets.of(null)];
+      if(snapshot.live!==liveEnabled)effects.unshift(liveMode.reconfigure(liveEnabled?liveExtensions:[]));
+      // Rebuild read-only asset capabilities for the now-active document,
+      // even when two tabs contain byte-identical Markdown.
+      const state=snapshot.state.update({effects}).state;
+      invalidatePending(state.doc.toString());
+      view.setState(state);
+      view.dispatch({effects: snapshot.scroll});
+      notifySelection(state);
+      return true;
+    },
+    moveCursorToPoint(clientX,clientY) {
+      requireAlive();
+      if (busyComposition() || !Number.isFinite(clientX)||!Number.isFinite(clientY))return false;
+      const bounds=view.scrollDOM.getBoundingClientRect();
+      if(clientX<bounds.left||clientX>bounds.right||clientY<bounds.top||clientY>bounds.bottom)return false;
+      const pos=view.posAtCoords({x:clientX,y:clientY},false);
+      if(pos==null)return false;
+      view.dispatch({selection:EditorSelection.cursor(pos),scrollIntoView:true});
+      return true;
+    },
+    insertText(markdownText, {selectInserted = false} = {}) {
+      requireAlive();
+      if (busyComposition()) return false;
+      const text = lf(markdownText);
+      const {from,to} = view.state.selection.main;
+      if (from === to && !text) return false;
+      const changed = replaceRange(view, from, to, text, selectInserted ? 0 : text.length, text.length);
+      if (changed) view.focus();
+      return changed;
     },
     setText(text, { preserveHistory = false } = {}) {
       requireAlive();
@@ -373,14 +493,21 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
       requireAlive();
       const next = !!enabled;
       if (next === liveEnabled) return true;
-      if (composing || view.composing || view.compositionStarted || pendingUserEdit) return false;
-      view.dispatch({ effects: liveMode.reconfigure(next ? liveEditExtension() : []) });
+      if (busyComposition()) return false;
+      view.dispatch({ effects: liveMode.reconfigure(next ? liveExtensions : []) });
       liveEnabled = next;
       return true;
     },
     isLiveEdit() {
       requireAlive();
       return liveEnabled;
+    },
+    refreshLiveEdit() {
+      requireAlive();
+      if (!liveEnabled) return true;
+      if (busyComposition()) return false;
+      view.dispatch({effects:liveInvalidateAssets.of(null)});
+      return true;
     },
     focus() {
       requireAlive();

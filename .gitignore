@@ -7,3 +7,5 @@ release/
 .env*
 !.env.example
 artifacts/
+dist-ui-test/
+installer/output/

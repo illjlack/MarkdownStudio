@@ -14,6 +14,72 @@ const MAX_MATH = 10000;
 const MAX_DIAGRAM = 60000;
 const MAX_SVG = 2_500_000;
 const MAX_IMAGE_DATA = 28_000_000;
+// 32 MiB decoded hard cap; normal preview resolver may return tooLarge earlier.
+const MAX_MEDIA_DATA = 4 * Math.ceil(32 * 1024 * 1024 / 3) + 128;
+// Bound total decoded resources retained by one preview, in addition to
+// native per-file limits. At most three resolver reads run concurrently.
+const MAX_PREVIEW_ASSET_BYTES = 64 * 1024 * 1024;
+// The full preview and independently mounted editor blocks share one budget
+// and one native hydration semaphore. 96 MiB accommodates a full 64 MiB
+// document plus one maximum-sized visible widget resource.
+const MAX_GLOBAL_ASSET_BYTES = 96 * 1024 * 1024;
+const MAX_GLOBAL_ASSET_JOBS = 3;
+let globalAssetBytes = 0, activeAssetJobs = 0;
+const assetWaiters = [];
+const assetLedgers = new WeakMap();
+const assetFinalizer = typeof FinalizationRegistry === "function" ?
+  new FinalizationRegistry(ledger=>{
+    // Best-effort fallback for detached hosts that forgot explicit disposal.
+    // Ledger stores only a byte count, never a container or resource payload.
+    if(ledger.active){ledger.active=false;globalAssetBytes-=ledger.bytes;ledger.bytes=0;}
+  }):null;
+
+function assetLedger(container){
+  let ledger=assetLedgers.get(container);
+  if(!ledger){
+    ledger={bytes:0,active:true};
+    assetLedgers.set(container,ledger);
+    assetFinalizer?.register(container,ledger,ledger);
+  }
+  return ledger;
+}
+function releaseLedger(container){
+  const ledger=assetLedgers.get(container);
+  if(!ledger)return;
+  if(ledger.active){ledger.active=false;globalAssetBytes-=ledger.bytes;ledger.bytes=0;}
+  assetFinalizer?.unregister(ledger);assetLedgers.delete(container);
+}
+function liveJob(current){try{return current();}catch{return false;}}
+function pruneAssetWaiters(){
+  for(let i=assetWaiters.length-1;i>=0;i--){
+    const waiter=assetWaiters[i];
+    if(!liveJob(waiter.current)){assetWaiters.splice(i,1);waiter.resolve(false);}
+  }
+}
+function pumpAssetWaiters(){
+  pruneAssetWaiters();
+  while(activeAssetJobs<MAX_GLOBAL_ASSET_JOBS&&assetWaiters.length){
+    const waiter=assetWaiters.shift();
+    if(!liveJob(waiter.current)){waiter.resolve(false);continue;}
+    activeAssetJobs++;waiter.resolve(true);
+  }
+}
+async function withSharedAssetSlot(work,current){
+  if(!liveJob(current))return;
+  const acquired=await new Promise(resolve=>{
+    assetWaiters.push({resolve,current});pumpAssetWaiters();
+  });
+  if(!acquired)return;
+  try{if(liveJob(current))await work();}
+  finally{activeAssetJobs--;pumpAssetWaiters();}
+}
+class PreviewBudgetError extends Error{
+  constructor(message){super(message);this.name="PreviewBudgetError";}
+}
+const renderedBlocks = new WeakMap();
+const attachmentHandlers = new WeakMap();
+const readonlyIds = new WeakMap();
+let readonlySerial = 0;
 const latestRender = new WeakMap();
 let renderSerial = 0;
 let diagramSerial = 0;
@@ -31,6 +97,7 @@ function cacheGet(key) {
 function cachePut(key, value) {
   const size = value.xml.length * 2 + key.length * 2;
   if (size > 4_000_000) return;
+  if (graphCache.has(key)) graphCacheBytes -= graphCache.get(key).size;
   graphCache.set(key, { ...value, size });
   graphCacheBytes += size;
   while (graphCache.size > 32 || graphCacheBytes > 10_000_000) {
@@ -135,7 +202,7 @@ function slug(value) {
 }
 function markDocument(state) {
   const headings = new Map(), outline = state.env.outline, listStack = [], itemStack = [];
-  const headingIdSet = state.env.headingIds;
+  const headingIdSet = state.env.headingIds, prefix=state.env.headingPrefix||"md-";
   for (let i=0; i<state.tokens.length; i++) {
     const t = state.tokens[i];
     if (t.map && t.nesting === 1) t.attrSet("data-source-line",String(t.map[0]+1));
@@ -144,9 +211,9 @@ function markDocument(state) {
       const base = slug(label);
       const n = (headings.get(base) || 0)+1;
       headings.set(base,n);
-      let id = "md-"+base+(n>1 ? "-"+n : "");
+      let id = prefix+base+(n>1 ? "-"+n : "");
       let k = n;
-      while (headingIdSet.has(id)) id = "md-"+base+"-"+(++k);
+      while (headingIdSet.has(id)) id = prefix+base+"-"+(++k);
       headingIdSet.add(id);
       t.attrSet("id",id);
       outline.push({id,text:label,level:Number(t.tag.slice(1)),line:sourceLine(t) || 1});
@@ -174,10 +241,13 @@ function markDocument(state) {
     for (const c of t.children || []) {
       if (c.type !== "link_open") continue;
       const href = c.attrGet("href") || "";
-      if (href.startsWith("#")) {
+      if (/^attachment:/i.test(href)) {
+        c.meta = { attachment:href.slice(href.indexOf(":")+1) };
+        c.attrs = c.attrs.filter(([name]) => name !== "href");
+      } else if (href.startsWith("#")) {
         let target;
         try { target = decodeURIComponent(href.slice(1)); } catch { target = href.slice(1); }
-        const candidate = headingIdSet.has(target) ? target : "md-"+slug(target);
+        const candidate = headingIdSet.has(target) ? target : prefix+slug(target);
         if (headingIdSet.has(candidate)) c.attrSet("href","#"+candidate);
         else { c.attrSet("data-link",href); c.attrs = c.attrs.filter(([name]) => name !== "href"); }
       } else {
@@ -211,10 +281,26 @@ md.renderer.rules.math_block = (tokens,i,opts,env) => {
   const t = tokens[i];
   return '<div class="math-display"'+lineAttr(t)+'>'+mathValue(t.content,true,env,sourceLine(t))+'</div>\n';
 };
+// Explicit local extensions reuse standard Markdown link and image syntax.
+// They never interpret arbitrary HTML, remote URLs, or a source MIME as authority.
+md.renderer.rules.link_open = (tokens,i,opts,env,self) => {
+  const t=tokens[i];
+  if (typeof t.meta?.attachment !== "string") return self.renderToken(tokens,i,opts);
+  const id=env.media.length+1;
+  env.media.push({id,kind:"attachment",src:t.meta.attachment});
+  return '<a class="mds-attachment" data-media-index="'+id+'" data-asset-status="pending" aria-disabled="true">';
+};
 md.renderer.rules.image = (tokens,i,opts,env) => {
   const t = tokens[i], label = inlineLabel(t.children) || t.content || "";
+  const src=t.attrGet("src")||"";
+  if (/^video:/i.test(src)) {
+    const id=env.media.length+1;
+    env.media.push({id,kind:"video",src:src.slice(src.indexOf(":")+1),label,title:t.attrGet("title")||""});
+    return '<span class="mds-video" data-media-index="'+id+'" data-asset-status="pending">'+
+      '<span class="mds-media-status">'+escapeHtml(label||"本地视频")+'（正在加载…）</span></span>';
+  }
   const id = env.images.length+1;
-  env.images.push({id,src:t.attrGet("src")||"",alt:label,title:t.attrGet("title")||""});
+  env.images.push({id,src,alt:label,title:t.attrGet("title")||""});
   return '<span class="md-image-placeholder" data-image-index="'+id+'" role="img" aria-label="'+
     escapeHtml(label || "本地图像")+'">'+escapeHtml(label || "本地图像")+'</span>';
 };
@@ -470,17 +556,30 @@ function getDiagram(source, current) {
   return task;
 }
 
-function safeLocalPath(src) {
+function safeLocalPath(src,ordinaryImage=false) {
   let p;
-  try { p=decodeURIComponent(String(src||"")); } catch { return null; }
-  if (!p || p.length>4096 || /^[\\/]|^[a-z][a-z0-9+.-]*:/i.test(p) || /[\x00-\x1f\x7f:]/.test(p)) return null;
-  const parts = p.split(/[\\/]/);
-  if(parts.some(x=>x==="..")) return null;
-  return parts.filter(x=>x && x!==".").join("/")||null;
+  const raw=String(src||"");
+  // Standard Markdown images may include a URL query/fragment. Split only
+  // unencoded delimiters; encoded #/%/space are genuine filename characters.
+  const relative=ordinaryImage?raw.split(/[?#]/,1)[0]:raw;
+  if(!ordinaryImage&&/[?#]/.test(relative))return null;
+  try { p=decodeURIComponent(relative); } catch { return null; }
+  if (!p || p.length>4096 || /^[\\/]|^[a-z][a-z0-9+.-]*:/i.test(p) ||
+      /[\x00-\x1f\x7f:?*"<>|]/.test(p) || /%[a-f0-9]{2}/i.test(p)) return null;
+  const parts = p.split(/[\\/]/).filter(x=>x && x!==".");
+  // Windows path canonicalization must not turn a ".. " or ".. ." segment
+  // into a parent directory. Reject residual encoded escape chains as well.
+  if(!parts.length||parts.some(x=>x===".." || /[ .]$/.test(x))) return null;
+  // Validate decoded characters here, but pass a canonical *encoded* relative
+  // URL to the native resolver. Native decodes exactly once after splitting
+  // raw URL delimiters, so a real "图#一.png" is never truncated to "图".
+  const encoded=parts.map(encodeURIComponent).join("/");
+  if(encoded.length>4096)return null;
+  return {encoded,decoded:parts.join("/"),basename:parts.at(-1)};
 }
 function validateImageData(data) {
   if(typeof data!=="string" || data.length>MAX_IMAGE_DATA) throw new Error("图像无效或超出大小限制");
-  const m = /^data:image\/(png|jpeg|gif|webp|bmp|avif|svg\+xml);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(data);
+  const m = /^data:image\/(png|jpe?g|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon|svg\+xml);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(data);
   if(!m) throw new Error("不支持的图像类型");
   if(m[1].toLowerCase()!=="svg+xml") return data;
   const decoded=new TextDecoder().decode(Uint8Array.from(atob(m[2]),c=>c.charCodeAt(0)));
@@ -490,57 +589,222 @@ function validateImageData(data) {
   for(let i=0;i<bytes.length;i+=16384) binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
   return "data:image/svg+xml;base64,"+btoa(binary);
 }
-async function hydrateImage(job, container, current, options, env) {
-  const node=container.querySelector('[data-image-index="'+job.id+'"]');
-  if(!node || !current())return;
+// The media resolver is a capability supplied by the active document session.
+// A MIME extension alone is insufficient: we validate the returned URI again.
+function validMediaData(data,kind,path) {
+  if (typeof data!=="string" || data.length>MAX_MEDIA_DATA) throw new Error("附件或视频无效或过大");
+  const sep=data.indexOf(",");
+  const mime=data.slice(0,sep).toLowerCase(), body=data.slice(sep+1);
+  if (sep<=0 || !body || body.length%4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(body)) throw new Error("附件编码不合法");
+  if (kind==="attachment") {
+    if(mime!=="data:application/octet-stream;base64") throw new Error("附件类型不安全");
+  } else {
+    const extension=path.split(".").at(-1)?.toLowerCase();
+    const byExtension={mp4:"mp4",m4v:"mp4",webm:"webm",ogg:"ogg",ogv:"ogg"};
+    if (!byExtension[extension] || mime!=="data:video/"+byExtension[extension]+";base64") throw new Error("不支持的视频类型");
+  }
+  return data;
+}
+
+function queryNodes(nodes,selector) {
+  for (const n of nodes) {
+    if (n.nodeType!==1) continue;
+    if(n.matches(selector)) return n;
+    const inner=n.querySelector(selector);
+    if(inner) return inner;
+  }
+  return null;
+}
+
+function owned(container,node,current) {return current()&&container.contains(node);}
+function mediaNote(node,message) {
+  let status=node.querySelector(":scope > .mds-media-status");
+  if(!status){
+    status=document.createElement("span");
+    status.className="mds-media-status";
+    node.append(status);
+  }
+  status.textContent=String(message).slice(0,150);
+}
+function installAttachmentHandler(container,current,options) {
+  let handler=attachmentHandlers.get(container);
+  if (!handler) {
+    handler={current:null,save:null};
+    container.addEventListener("click",async event=>{
+      const node=event.target instanceof Element && event.target.closest("a.mds-attachment");
+      if (!node || !container.contains(node)) return;
+      const {current,save}=handler;
+      const path=node.dataset.assetPath;
+      // Always suppress stale/invalid media and synthetic (non-user) clicks.
+      if (!event.isTrusted || !current?.() || !path || node.getAttribute("aria-disabled")==="true") {
+        event.preventDefault();return;
+      }
+      if(!save) return; // HTML/browser download is only a trusted user gesture.
+      event.preventDefault();
+      if(node.dataset.saving==="true")return;
+      node.dataset.saving="true";
+      try { await save(path); }
+      catch {
+        if(owned(container,node,current)) mediaNote(node,"（保存附件失败，请重试）");
+      } finally {
+        if(container.contains(node))delete node.dataset.saving;
+      }
+    });
+    attachmentHandlers.set(container,handler);
+  }
+  handler.current=current;
+  handler.save=options.saveAttachment;
+}
+
+async function hydrateImage(job,node,container,current,resolve,reserve,env) {
+  if(!node||!owned(container,node,current))return;
   try {
-    const path=safeLocalPath(job.src);
-    if(!path) throw new Error("仅加载文档目录内的本地图片");
-    const result = await options.resolveAsset?.(path);
-    if (!current() || !container.contains(node)) return;
+    const info=safeLocalPath(job.src,true);
+    if(!info){
+      node.dataset.assetStatus="blocked";node.dataset.imageStatus="blocked";
+      throw new Error("仅加载文档目录内的本地图片");
+    }
+    const path=info.encoded;
+    node.dataset.assetPath=path;node.dataset.assetKind="image";
+    node.dataset.assetStatus="pending";node.dataset.imageStatus="pending";
+    const result = await resolve(path,"image");
+    if (!owned(container,node,current)) return;
     if (!result) throw new Error("本地图像不可用");
     const img=document.createElement("img");
     img.alt=job.alt;
     if(job.title)img.title=job.title;
     img.className="inline-image";
+    img.dataset.assetPath=path;img.dataset.assetKind="image";
+    img.dataset.assetStatus="ready";img.dataset.imageStatus="ready";
     img.decoding="async";
-    img.src=validateImageData(result);
+    const accepted=validateImageData(result);
+    const release=reserve(accepted);
+    img.src=accepted;
     node.replaceWith(img);
     try { await img.decode?.(); } catch (err) {
-      if(current() && container.contains(img)) {
+      if(owned(container,img,current)) {
+        release();
         diagnostic(env,"image",null,"图片解码失败");
         const fallback=document.createElement("span");
         fallback.className="missing-image";
+        fallback.dataset.assetPath=path;fallback.dataset.assetKind="image";
+        fallback.dataset.assetStatus="unavailable";fallback.dataset.imageStatus="unavailable";
         fallback.textContent=job.alt || "图像无法解码";
         img.replaceWith(fallback);
       }
     }
   } catch (err) {
-    if(!current()||!container.contains(node))return;
+    if(!owned(container,node,current))return;
     diagnostic(env,"image",null,err?.message || "无法加载图像");
     node.className="missing-image";
+    if(node.dataset.assetPath){
+      node.dataset.assetStatus="unavailable";node.dataset.imageStatus="unavailable";
+    }
     node.removeAttribute("data-image-index");
     node.textContent=(job.alt || "图片") + "（" + String(err?.message || "不可用").slice(0,100) + "）";
   }
 }
-async function hydrateGraph(job,container,current,env) {
-  const figure=container.querySelector('[data-diagram="'+job.index+'"]');
-  if(!figure || !current()) return;
+async function hydrateMedia(job,node,container,current,resolve,reserve,options,env) {
+  if(!node||!owned(container,node,current))return;
+  try {
+    const info=safeLocalPath(job.src);
+    if(!info) throw new Error("仅支持已授权文档目录内的本地附件");
+    const path=info.encoded;
+    node.dataset.assetPath=path;
+    node.dataset.assetKind=job.kind;
+    const answer=await resolve(path,job.kind);
+    if(!owned(container,node,current))return;
+    const data=typeof answer==="string"?answer:answer?.dataUrl;
+    if(answer?.tooLarge && !data){
+      node.dataset.assetStatus="too-large";
+      if(job.kind==="attachment"&&options.saveAttachment){
+        node.href="#";node.removeAttribute("aria-disabled");node.tabIndex=0;
+      }
+      mediaNote(node,"（文件过大，未加载预览）");
+      diagnostic(env,job.kind,null,"文件超出预览大小限制");
+      return;
+    }
+    if(!data) throw new Error("文件未授权或不可用");
+    const accepted=validMediaData(data,job.kind,info.decoded);
+    const release=reserve(accepted);
+    node.dataset.assetStatus="ready";
+    if(job.kind==="attachment"){
+      // Only the opaque type and a path-derived basename are exposed.
+      node.href=accepted;
+      node.download=info.basename;
+      node.title="保存附件："+node.download;
+      node.removeAttribute("aria-disabled");
+    }else{
+      const video=document.createElement("video");
+      video.controls=true;video.preload="metadata";video.playsInline=true;
+      video.autoplay=false;video.disableRemotePlayback=true;
+      video.setAttribute("controlslist","nodownload noremoteplayback");
+      video.setAttribute("aria-label",job.label||"本地视频");
+      if(job.title)video.title=job.title;
+      const caption=document.createElement("span");
+      caption.className="mds-video-caption";
+      caption.textContent=job.label||info.basename;
+      // Bound metadata wait: unsupported/corrupt data has a clear fallback;
+      // no autoplay or source network fetch. Export need not wait for playback.
+      const metadata=new Promise(resolve=>{
+        let timer;
+        const cleanup=()=>{
+          clearTimeout(timer);
+          video.removeEventListener("loadedmetadata",onLoaded);
+          video.removeEventListener("error",onError);
+          video.removeEventListener("mds-media-dispose",onDisposed);
+        };
+        const onLoaded=()=>{cleanup();resolve("ready");};
+        const onError=()=>{cleanup();resolve("error");};
+        const onDisposed=()=>{cleanup();resolve("disposed");};
+        video.addEventListener("loadedmetadata",onLoaded);
+        video.addEventListener("error",onError);
+        video.addEventListener("mds-media-dispose",onDisposed);
+        timer=setTimeout(()=>{cleanup();resolve("timeout");},3000);
+      });
+      node.replaceChildren(video,caption);
+      video.src=accepted;
+      if(await metadata==="error"&&owned(container,node,current)){
+        release();
+        node.dataset.assetStatus="unavailable";
+        video.removeAttribute("src");video.remove();
+        mediaNote(node,"（视频格式无法解码）");
+        diagnostic(env,"video",null,"视频格式无法解码");
+      }
+    }
+  } catch(err) {
+    if(!owned(container,node,current))return;
+    const budget=err?.name==="PreviewBudgetError";
+    node.dataset.assetStatus=budget?"too-large":"unavailable";
+    node.setAttribute("aria-disabled","true");
+    node.removeAttribute("href");node.removeAttribute("download");
+    if(budget&&job.kind==="attachment"&&options.saveAttachment&&node.dataset.assetPath){
+      node.href="#";node.removeAttribute("aria-disabled");node.tabIndex=0;
+    }
+    if(job.kind==="video") node.replaceChildren(document.createTextNode(job.label||"视频"));
+    mediaNote(node,"（"+String(err?.message||"文件不可用").slice(0,100)+"）");
+    diagnostic(env,job.kind,null,err?.message||"文件不可用");
+  } finally {
+    if(owned(container,node,current))node.removeAttribute("data-media-index");
+  }
+}
+async function hydrateGraph(job,figure,container,current,env) {
+  if(!figure || !owned(container,figure,current)) return;
   try {
     const record=await getDiagram(job.source,current);
-    if(!record||!current()||!container.contains(figure))return;
+    if(!record||!owned(container,figure,current))return;
     const svg=uniqueSvg(record);
     figure.setAttribute("data-natural-width",String(record.width));
     figure.setAttribute("data-natural-height",String(record.height));
     figure.replaceChildren(svg);
   } catch (err) {
-    if(!current()||!container.contains(figure))return;
+    if(!owned(container,figure,current))return;
     const message=String(err?.message||"流程图解析失败").slice(0,450);
     diagnostic(env,"mermaid",job.line,message);
     const card=document.createElement("div");
     card.className="diagram-error";
     const title=document.createElement("strong");
-    title.textContent="Mermaid 图 "+job.index+" 无法渲染";
+    title.textContent="Mermaid 图 "+figure.dataset.diagram+" 无法渲染";
     const details=document.createElement("p");
     details.textContent=message;
     const code=document.createElement("pre");
@@ -551,37 +815,299 @@ async function hydrateGraph(job,container,current,env) {
   }
 }
 
-// Publish current sanitized text, then progressively hydrate local resources.
-// Each asynchronous mutation independently checks document revision.
+function environment(){return {outline:[],headingIds:new Set(),errors:[],images:[],diagrams:[],media:[]};}
+function groupTokens(tokens) {
+  const groups=[];let start=0,depth=0;
+  for(let i=0;i<tokens.length;i++){
+    depth+=tokens[i].nesting;
+    if(depth===0){groups.push(tokens.slice(start,i+1));start=i+1;}
+  }
+  if(start<tokens.length)groups.push(tokens.slice(start));
+  return groups;
+}
+function blockDescription(tokens) {
+  const base=(tokens.find(t=>t.map)?.map?.[0]??0)+1;
+  // Full parsed token identity, not a collision-prone hash. Includes resolved
+  // links, heading IDs, footnote indexes, nesting and relative line mappings.
+  // A reference-definition change therefore invalidates dependent blocks.
+  const sig=t=>[
+    t.type,t.tag,t.nesting,t.level,t.block,t.hidden,t.content,t.markup,t.info,
+    t.attrs?.filter(a=>a[0]!=="data-source-line")||null,
+    t.map?.map(n=>n+1-base)||null,t.meta,t.children?.map(sig)||null
+  ];
+  return {base,key:JSON.stringify(tokens.map(sig))};
+}
+function moveSourceLines(record,base) {
+  const delta=base-record.base;
+  if(!delta)return;
+  for(const n of record.nodes){
+    if(n.nodeType!==1)continue;
+    const update=el=>{
+      const line=Number(el.dataset.sourceLine);
+      if(Number.isSafeInteger(line)&&line>0)el.dataset.sourceLine=String(line+delta);
+    };
+    if(n.hasAttribute("data-source-line"))update(n);
+    n.querySelectorAll("[data-source-line]").forEach(update);
+  }
+  for(const item of record.env.errors)if(item.line!==null)item.line+=delta;
+  for(const job of record.env.diagrams)if(job.line!==null)job.line+=delta;
+  record.base=base;
+}
+function sanitizeDocument(html) {
+  return DOMPurify.sanitize(html,{
+    USE_PROFILES:{html:true,svg:true,svgFilters:true,mathMl:true},
+    FORBID_TAGS:["script","iframe","object","embed","form","meta","link","style","foreignobject","image","video","audio","source","track"],
+    FORBID_ATTR:["target","ping","src","srcset","action","formaction"],
+    ALLOW_DATA_ATTR:true,RETURN_DOM_FRAGMENT:true
+  });
+}
+function stageBlocks(fresh) {
+  if(!fresh.length)return;
+  // Sanitize new blocks together in one inert fragment. Internal sentinels
+  // come only from this function (raw Markdown HTML is escaped). No wrapper
+  // elements survive into reading mode, preserving the previous layout.
+  const html=fresh.map((r,i)=>'<span data-mds-block-sentinel="'+i+'"></span>'+r.html).join("");
+  const fragment=sanitizeDocument(html);
+  let active=-1;
+  for(const node of [...fragment.childNodes]){
+    if(node.nodeType===1&&node.hasAttribute("data-mds-block-sentinel")){
+      active=Number(node.dataset.mdsBlockSentinel);
+      node.remove();
+    }else if(fresh[active])fresh[active].nodes.push(node);
+  }
+  // Defensive fallback if parser/sanitizer changed the marker structure.
+  if(fresh.some(r=>!r.nodes.length&&r.html.trim())){
+    for(const r of fresh)r.nodes=[...sanitizeDocument(r.html).childNodes];
+  }
+  for(const r of fresh){
+    delete r.html;
+    for(const j of r.env.images)j.node=queryNodes(r.nodes,'[data-image-index="'+j.id+'"]');
+    for(const j of r.env.media)j.node=queryNodes(r.nodes,'[data-media-index="'+j.id+'"]');
+    for(const j of r.env.diagrams)j.node=queryNodes(r.nodes,'[data-diagram="'+j.index+'"]');
+    r.hasAssets=r.env.images.length>0||r.env.media.length>0;
+  }
+}
+function releaseNodeResources(node){
+  if(node.nodeType!==1)return;
+  const selector="video, img.inline-image, a.mds-attachment";
+  const items=[...(node.matches(selector)?[node]:[]),...node.querySelectorAll(selector)];
+  for(const item of items){
+    if(item.localName==="video"){
+      try{item.dispatchEvent(new Event("mds-media-dispose"));item.pause();item.removeAttribute("src");item.load();}catch{/* detached resource */}
+    }else if(item.localName==="img")item.removeAttribute("src");
+    else item.removeAttribute("href");
+  }
+}
+function releaseRecords(records,retain=new Set()){
+  for(const r of records||[])if(!retain.has(r)&&!r.released){
+    r.released=true;
+    for(const n of r.nodes)releaseNodeResources(n);
+    // All resource leases on this discarded block are now released, even
+    // if an earlier async decode completes after the scope switched.
+    const bytes=r.assetBytes||0;
+    if(bytes&&r.ledger?.active){
+      r.ledger.bytes-=bytes;globalAssetBytes-=bytes;
+    }
+    r.assetBytes=0;
+  }
+}
+
+// A caller can explicitly unmount a preview or read-only editor widget before
+// switching tabs or removing decorations. No outstanding work can subsequently
+// hydrate it, and large decoded media URLs do not remain on detached DOM.
+export function disposeRenderedContent(container){
+  if(!(container instanceof Element))return;
+  latestRender.set(container,++renderSerial);
+  pruneAssetWaiters();
+  const state=renderedBlocks.get(container);
+  releaseRecords(state?.records);
+  if(!state)for(const n of container.childNodes)releaseNodeResources(n);
+  renderedBlocks.delete(container);readonlyIds.delete(container);
+  releaseLedger(container);
+  const handler=attachmentHandlers.get(container);
+  if(handler){handler.current=null;handler.save=null;}
+  container.replaceChildren();
+}
+
+// Read-only aggregate diagnostics for deterministic QA, without retaining
+// or exposing document text, paths, raw media or SVG.
+export function rendererMetrics(container){
+  const records=renderedBlocks.get(container)?.records||[];
+  return {blocks:records.length,assetBytes:records.reduce((sum,r)=>sum+(r.assetBytes||0),0),
+    graphEntries:graphCache.size,graphBytes:graphCacheBytes,
+    globalAssetBytes,activeAssetJobs,waitingAssetJobs:assetWaiters.length};
+}
+function reconcileNodes(container,records) {
+  const wanted=records.flatMap(r=>r.nodes),keep=new Set(wanted);
+  for(const n of [...container.childNodes])if(!keep.has(n))n.remove();
+  let cursor=container.firstChild;
+  // Small edits leave prefix/suffix DOM untouched (selection, video playback,
+  // image decoding, and graph toolbar state survive). Batch contiguous insertions.
+  for(let i=0;i<wanted.length;){
+    if(cursor===wanted[i]){cursor=cursor.nextSibling;i++;continue;}
+    const fragment=document.createDocumentFragment();
+    do{fragment.append(wanted[i++]);}while(i<wanted.length&&wanted[i]!==cursor);
+    container.insertBefore(fragment,cursor);
+  }
+}
+async function withConcurrency(jobs,limit,current){
+  let i=0;
+  const worker=async()=>{while(i<jobs.length&&current()){const job=jobs[i++];await job();}};
+  await Promise.all(Array.from({length:Math.min(limit,jobs.length)},worker));
+}
+
+// Hidden source/live modes need the real document outline, not an invisible
+// second resource tree. Pure parse-only analysis shares the exact heading
+// and reference rules with full preview; no DOM, assets or Mermaid work.
+export function parseMarkdownOutline(text){
+  const env=environment();
+  md.parse(String(text??""),env);
+  return env.outline;
+}
+
+// Full Markdown parsing preserves document-wide references; token-identical
+// top-level blocks retain their sanitized DOM. Only changed blocks render and
+// sanitize, and only changed resource blocks decode/resolve.
 export async function renderMarkdown(text,container,options={}) {
   if(!(container instanceof Element)) throw new TypeError("Markdown container must be an Element");
   const ticket=++renderSerial;
   latestRender.set(container,ticket);
+  pruneAssetWaiters();
   const current=()=>latestRender.get(container)===ticket && options.isCurrent?.()!==false;
-  const env={outline:[],headingIds:new Set(),errors:[],images:[],diagrams:[]};
+  const env=environment();
+  if(options.readonlyId){env.headingPrefix=options.readonlyId+"-";env.docId=options.readonlyId;}
+  const stats={parsedBlocks:0,reusedBlocks:0,renderedBlocks:0,assetsRequested:0,diagramsHydrated:0};
   try {
     const tokens=md.parse(String(text??""),env);
-    const html=md.renderer.render(tokens,md.options,env);
-    const fragment=DOMPurify.sanitize(html,{
-      USE_PROFILES:{html:true,svg:true,svgFilters:true,mathMl:true},
-      FORBID_TAGS:["script","iframe","object","embed","form","meta","link","style","foreignobject","image"],
-      FORBID_ATTR:["target","ping","src","srcset","action","formaction"],
-      ALLOW_DATA_ATTR:true,RETURN_DOM_FRAGMENT:true
-    });
-    if(!current())return {outline:env.outline,errors:env.errors,stale:true};
+    const groups=groupTokens(tokens);
+    stats.parsedBlocks=groups.length;
+    const previous=renderedBlocks.get(container);
+    // An explicit scope (document/session + base path) must match for every
+    // reused asset block. Without it, only resource-independent blocks reuse.
+    const scoped=previous&&Object.is(previous.scope,options.assetScope);
+    const pool=new Map();
+    if(scoped) for(const r of previous.records) {
+      if(!r.ready || (r.hasAssets&&options.assetScope==null) || !r.nodes.every(n=>n.parentNode===container))continue;
+      if(!pool.has(r.key))pool.set(r.key,{list:[],next:0});
+      pool.get(r.key).list.push(r);
+    }
+    const records=[],fresh=[];
+    const ledger=assetLedger(container);
+    for(const group of groups){
+      const {key,base}=blockDescription(group);
+      const candidates=pool.get(key),old=candidates?.list[candidates.next++];
+      if(old){
+        records.push({record:old,base});
+        stats.reusedBlocks++;
+      } else {
+        const blockEnv=environment();
+        if(env.docId)blockEnv.docId=env.docId;
+        const r={key,base,env:blockEnv,nodes:[],ready:false,hasAssets:false,assetBytes:0,ledger,released:false};
+        r.html=md.renderer.render(group,md.options,blockEnv);
+        records.push({record:r,base});fresh.push(r);stats.renderedBlocks++;
+      }
+    }
+    stageBlocks(fresh);
+    if(!current())return {outline:env.outline,errors:env.errors,stale:true,stats};
+    // Only a current revision can change source-line attributes, graph
+    // numbering, or the visible DOM.
+    let diagramNumber=0;
+    for(const {record:r,base} of records){
+      moveSourceLines(r,base);
+      for(const j of r.env.diagrams){
+        if(!j.node)continue;
+        j.node.dataset.diagram=String(++diagramNumber);
+        const title=j.node.querySelector(".diagram-error > strong");
+        if(title)title.textContent="Mermaid 图 "+diagramNumber+" 无法渲染";
+      }
+    }
+    const blocks=records.map(x=>x.record);
+    // Release dropped records even if a tab switch already detached their
+    // DOM before calling us; don't disturb any retained media or graph.
+    releaseRecords(previous?.records,new Set(blocks));
+    renderedBlocks.set(container,{scope:options.assetScope,records:blocks});
     container.classList.add("reading-content");
-    container.replaceChildren(fragment);
+    reconcileNodes(container,blocks);
+    installAttachmentHandler(container,current,options);
+    let usedAssetBytes=blocks.reduce((sum,r)=>sum+(r.assetBytes||0),0);
+    const reserve=(r,data)=>{
+      if(!current()||r.released||!r.ledger.active)throw new PreviewBudgetError("预览已切换");
+      const sep=data.indexOf(",");
+      const bytes=Math.max(0,Math.floor((data.length-sep-1)*3/4)-(data.endsWith("==")?2:data.endsWith("=")?1:0));
+      if(usedAssetBytes+bytes>MAX_PREVIEW_ASSET_BYTES)throw new PreviewBudgetError("文档预览资源累计超出 64 MiB");
+      if(globalAssetBytes+bytes>MAX_GLOBAL_ASSET_BYTES)throw new PreviewBudgetError("阅读与即时编辑资源累计超出 96 MiB");
+      usedAssetBytes+=bytes;r.assetBytes=(r.assetBytes||0)+bytes;
+      r.ledger.bytes+=bytes;globalAssetBytes+=bytes;
+      let reserved=true;
+      return ()=>{
+        if(reserved&&!r.released&&r.ledger.active){
+          reserved=false;usedAssetBytes-=bytes;r.assetBytes-=bytes;
+          r.ledger.bytes-=bytes;globalAssetBytes-=bytes;
+        }
+      };
+    };
+    // Share only in-flight duplicate requests; large resolved payloads are
+    // not retained in a second cache alongside the live DOM.
+    const requestCache=new Map();
+    const resolve=async(path,kind)=>{
+      if(!current())return null;
+      if(usedAssetBytes>=MAX_PREVIEW_ASSET_BYTES)throw new PreviewBudgetError("文档预览资源累计超出 64 MiB");
+      if(globalAssetBytes>=MAX_GLOBAL_ASSET_BYTES)throw new PreviewBudgetError("阅读与即时编辑资源累计超出 96 MiB");
+      const key=kind+"\n"+path;
+      if(!requestCache.has(key)){
+        stats.assetsRequested++;
+        const request=Promise.resolve().then(()=>current()?
+          (kind==="image"?options.resolveAsset?.(path):options.resolveMedia?.(path,kind)):null);
+        requestCache.set(key,request);
+        const clear=()=>{if(requestCache.get(key)===request)requestCache.delete(key);};
+        request.then(clear,clear);
+      }
+      return requestCache.get(key);
+    };
+    const assetJobs=[],graphJobs=[];
+    for(const r of fresh){
+      // A graph-only or text-only record is immediately reusable once its
+      // jobs complete; no stale callback can mutate a subsequent revision.
+      const promises=[];
+      for(const j of r.env.images)promises.push({type:"asset",run:()=>hydrateImage(j,j.node,container,current,resolve,data=>reserve(r,data),r.env)});
+      for(const j of r.env.media)promises.push({type:"asset",run:()=>hydrateMedia(j,j.node,container,current,resolve,data=>reserve(r,data),options,r.env)});
+      for(const j of r.env.diagrams)promises.push({type:"graph",run:()=>hydrateGraph(j,j.node,container,current,r.env)});
+      let remaining=promises.length;r.ready=remaining===0;
+      for(const job of promises){
+        const run=async()=>{
+          try{await job.run();}
+          finally{if(--remaining===0&&current())r.ready=true;}
+        };
+        if(job.type==="asset")assetJobs.push(()=>withSharedAssetSlot(run,current));
+        else {graphJobs.push(run);stats.diagramsHydrated++;}
+      }
+    }
     await Promise.all([
-      ...env.images.map(job=>hydrateImage(job,container,current,options,env)),
-      ...env.diagrams.map(job=>hydrateGraph(job,container,current,env))
+      withConcurrency(assetJobs,3,current),
+      withConcurrency(graphJobs,1,current)
     ]);
-    return {outline:env.outline,errors:env.errors,stale:!current()};
+    return {outline:env.outline,errors:[...env.errors,...blocks.flatMap(r=>r.env.errors)],stale:!current(),stats};
   } catch (err) {
     diagnostic(env,"markdown",null,err?.message||"文档渲染失败");
     if(current()){
+      releaseRecords(renderedBlocks.get(container)?.records);
+      renderedBlocks.delete(container);
+      releaseLedger(container);
       const p=document.createElement("p");p.className="markdown-error";p.textContent="文档渲染失败："+env.errors.at(-1).message;
       container.replaceChildren(p);
     }
-    return {outline:env.outline,errors:env.errors,stale:!current()};
+    return {outline:env.outline,errors:env.errors,stale:!current(),stats};
   }
+}
+
+// CodeMirror inactive isolated blocks can mount the same read-only renderer
+// lazily. No mutation of editor state and no document-global parsing context;
+// reference-dependent/ambiguous blocks should stay literal in the editor.
+export function renderReadonlyBlock(text,container,options={}){
+  container.classList.add("mds-readonly-block");
+  if(typeof options.kind==="string")container.dataset.readonlyKind=options.kind;
+  // Fragment heading/footnote IDs cannot collide with full-preview IDs or
+  // two widgets for repeated identical headings.
+  if(!readonlyIds.has(container))readonlyIds.set(container,"mdr-"+(++readonlySerial));
+  return renderMarkdown(text,container,{...options,readonlyId:readonlyIds.get(container)});
 }

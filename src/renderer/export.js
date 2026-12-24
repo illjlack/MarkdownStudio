@@ -9,7 +9,11 @@ const exportLayoutCss = [
   '.mds-export-content .diagram{width:100%!important;max-width:100%!important;margin-inline:0!important;overflow:visible!important}',
   '.mds-export-content .diagram>svg{display:block!important;width:auto!important;max-width:100%!important;height:auto!important;margin:0 auto!important}',
   '.mds-export-content img{max-width:100%!important;height:auto!important}',
-  '.mds-export-content .mds-export-image-omitted{color:#666;font-size:.9em}',
+  '.mds-export-content .mds-export-image-omitted,.mds-export-content .mds-export-media-placeholder{color:#666;font-size:.9em}',
+  '.mds-export-content .mds-video{display:block;max-width:100%;margin:1em 0}',
+  '.mds-export-content .mds-video video{display:block;max-width:100%;width:auto;height:auto;max-height:70vh;margin:0 auto;background:#111;border-radius:4px}',
+  '.mds-export-content .mds-media-caption{display:block;text-align:center;color:#666;font-size:.9em;margin:.4em 0}',
+  '.mds-export-content .mds-attachment{overflow-wrap:anywhere}',
   '.mds-export-content pre{white-space:pre-wrap;overflow-wrap:anywhere}',
   '.mds-diagram-actions,.mds-zoom-dialog,[data-mds-ui]{display:none!important}',
   '@media print{html,body{width:auto!important;height:auto!important;overflow:visible!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}main.mds-export-content{width:auto!important;max-width:none!important;padding:0!important;margin:0!important}.mds-export-content .diagram,.mds-export-content figure,.mds-export-content pre{break-inside:avoid;page-break-inside:avoid}.mds-export-content .diagram>svg,.mds-export-content figure img{max-width:100%!important;max-height:23cm!important;object-fit:contain}.mds-export-content h1,.mds-export-content h2,.mds-export-content h3,.mds-export-content h4{break-after:avoid}.mds-export-content tr{break-inside:avoid}.mds-export-content pre,.mds-export-content table{white-space:pre-wrap;overflow-wrap:anywhere;overflow:visible!important;max-width:100%!important}.mds-export-content thead{display:table-header-group}}',
@@ -24,7 +28,7 @@ const EXPORT_CSP = [
   "font-src data:",
   "connect-src 'none'",
   "object-src 'none'",
-  "media-src 'none'",
+  "media-src data:",
   "frame-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",
@@ -52,11 +56,20 @@ export function suggestedExportName(title, format) {
   return stem + '.' + format;
 }
 
-export function buildExportHtml({ container, title, cssText }) {
+export function buildExportHtml({ container, title, cssText, format='html' }) {
   if (!container?.ownerDocument) throw new TypeError('Export requires currently rendered Markdown');
   const style = typeof cssText === 'string' && cssText.trim()
     ? cssText : collectAccessibleCss(container.ownerDocument);
-  const safe = makeSafeDocumentFragment(container);
+  // Cheap preflight prevents large base64 resources from being duplicated
+  // several times in cloned DOM and serialized HTML before the precise check.
+  let minimumSize = style.length;
+  for (const el of container.querySelectorAll('img[src],.mds-video video[src],.mds-attachment[href]')) {
+    if (format==='pdf' && !el.matches('img')) continue;
+    const source=el.getAttribute(el.matches('a')?'href':'src') || '';
+    if (/^data:/i.test(source)) minimumSize+=source.length;
+    if (minimumSize>64 * 1024 * 1024) throw new Error('离线 HTML 超过 64 MiB 限制。请缩小资源或拆分文档后再导出。');
+  }
+  const safe = makeSafeDocumentFragment(container,{format});
   const doc = container.ownerDocument.implementation.createHTMLDocument('');
   doc.documentElement.lang = container.ownerDocument.documentElement.lang || 'zh-CN';
   doc.title = String(title || 'Markdown');
@@ -80,7 +93,12 @@ export function buildExportHtml({ container, title, cssText }) {
     main.append(doc.importNode(node, true));
   }
   doc.body.append(main);
-  return '<!doctype html>\n' + doc.documentElement.outerHTML;
+  const html = '<!doctype html>\n' + doc.documentElement.outerHTML;
+  // Count actual UTF-8 bytes including base64, CSS fonts and markup.
+  if (new TextEncoder().encode(html).byteLength > 64 * 1024 * 1024) {
+    throw new Error('离线 HTML 超过 64 MiB 限制（包含图片、视频、附件及字体）。请缩小资源或拆分文档后再导出。');
+  }
+  return html;
 }
 
 export async function exportDocument({ container, title, format, native, cssText }) {
@@ -88,6 +106,6 @@ export async function exportDocument({ container, title, format, native, cssText
   if (type !== 'html' && type !== 'pdf') throw new TypeError('Unsupported export format');
   const method = type === 'html' ? 'exportHtml' : 'exportPdf';
   if (typeof native?.[method] !== 'function') throw new Error('当前桌面环境不支持导出');
-  const html = buildExportHtml({container,title,cssText});
+  const html = buildExportHtml({container,title,cssText,format:type});
   return await native[method]({ suggestedName: suggestedExportName(title,type), html });
 }

@@ -6,7 +6,11 @@ const path = require('node:path');
 const files = require('./file-utils.cjs');
 
 const STATE_NAME = 'markdown-studio-state-v1.json';
-const MAX_STATE_BYTES = 32 * 1024 * 1024;
+// Keep the original filename so a 0.2 profile is directly migrated without
+// copying or deleting its only recovery file.
+const MAX_STATE_BYTES = 64 * 1024 * 1024;
+const MAX_DRAFTS = 24;
+const LEGACY_TAB = 'legacy';
 const MAX_RECENT = 12;
 const STATE_EXT = new Set(['.json']);
 const FORMATS = new Set(['utf8', 'utf16le', 'utf16be']);
@@ -73,6 +77,12 @@ function createDraft(args, record) {
   }
   return { ...draft, baseline: draft.path === null ? null : baselineFor(record), updatedAt: Date.now() };
 }
+function validateTabId(value = LEGACY_TAB) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(value)) {
+    throw new Error('无效的标签页标识。');
+  }
+  return value;
+}
 function validateSavedDraft(value) {
   if (!shape(value, [...DRAFT_KEYS, 'baseline', 'updatedAt']) || !validTime(value.updatedAt)) throw corrupt();
   const draft = validateDraft(Object.fromEntries(DRAFT_KEYS.map((key) => [key, value[key]])));
@@ -94,18 +104,29 @@ function decodeState(buffer) {
   try {
     parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer));
   } catch { throw corrupt(); }
-  if (!shape(parsed, ['version', 'recent', 'draft']) || parsed.version !== 1 ||
-      !Array.isArray(parsed.recent) || parsed.recent.length > MAX_RECENT) throw corrupt();
+  if (!parsed || !Array.isArray(parsed.recent) || parsed.recent.length > MAX_RECENT) throw corrupt();
   const entries = parsed.recent.map(validateRecent);
   if (new Set(entries.map((entry) => files.fileKey(entry.path))).size !== entries.length) throw corrupt();
-  return { version: 1, recent: entries, draft: parsed.draft === null ? null : validateSavedDraft(parsed.draft) };
+  if (parsed.version === 1 && shape(parsed, ['version', 'recent', 'draft'])) {
+    return { version: 1, recent: entries, drafts: parsed.draft === null ? [] :
+      [{ tabId: LEGACY_TAB, ...validateSavedDraft(parsed.draft) }] };
+  }
+  if (parsed.version !== 2 || !shape(parsed, ['version', 'recent', 'drafts']) ||
+      !Array.isArray(parsed.drafts) || parsed.drafts.length > MAX_DRAFTS) throw corrupt();
+  const drafts = parsed.drafts.map((item) => {
+    if (!shape(item, ['tabId', ...DRAFT_KEYS, 'baseline', 'updatedAt'])) throw corrupt();
+    const { tabId, ...draft } = item;
+    return { tabId: validateTabId(tabId), ...validateSavedDraft(draft) };
+  });
+  if (new Set(drafts.map((draft) => draft.tabId)).size !== drafts.length) throw corrupt();
+  return { version: 2, recent: entries, drafts };
 }
 
 async function readState(userData) {
   await fsp.mkdir(userData, { recursive: true, mode: 0o700 });
   const filename = path.join(await fsp.realpath(userData), STATE_NAME);
   const dest = await files.destinationInfo(filename, STATE_EXT);
-  if (!dest.stat) return { dest, data: { version: 1, recent: [], draft: null } };
+  if (!dest.stat) return { dest, data: { version: 1, recent: [], drafts: [] } };
   if (dest.stat.size > MAX_STATE_BYTES) throw corrupt();
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   const fd = await fsp.open(dest.path, flags);
@@ -151,40 +172,56 @@ async function restoreDraft(draft) {
 }
 
 /**
- * One local state file, serialized, size limited and atomically replaced.
- * Unknown/corrupt/external state is never rewritten. An unresolved startup
- * draft freezes save/clear operations, but does not stop ordinary documents.
+ * One local state file with per-tab versions and recovery locks. Existing v1
+ * profiles are accepted directly. Legacy-only callers continue to emit the
+ * v1 shape until the first real multi-tab operation, then commit v2 atomically.
+ * A deferred old tab never prevents another (different id) from protecting
+ * its own edits, and never gets overwritten or cleared by unrelated activity.
  */
 class SessionState {
   constructor(userData) {
     this.userData = files.validatePath(userData);
     this.chain = Promise.resolve();
     this.loaded = null;
-    this.recoveryPending = false;
-    this.draftRevision = 0;
-    this.clearPermit = null;
+    this.pending = new Set();
+    this.revisions = new Map();
+    this.clearPermits = new Map();
   }
   run(handler) {
     const task = this.chain.then(async () => {
       if (!this.loaded) {
         this.loaded = await readState(this.userData);
-        this.recoveryPending = this.loaded.data.draft !== null;
+        this.pending = new Set(this.loaded.data.drafts.map((draft) => draft.tabId));
       }
       return handler(this.loaded.data);
     });
     this.chain = task.catch(() => {});
     return task;
   }
-  async commit(next) {
-    const bytes = Buffer.from(JSON.stringify(next), 'utf8');
+  versionOf(tabId) { return this.revisions.get(tabId) || 0; }
+  bump(tabId) {
+    this.revisions.set(tabId, this.versionOf(tabId) + 1);
+    this.clearPermits.delete(tabId);
+  }
+  async commit(next, { guard = () => true } = {}) {
+    const version = next.version === 2 || next.drafts.some((draft) => draft.tabId !== LEGACY_TAB) ? 2 : 1;
+    const checked = { ...next, version };
+    let stored = checked;
+    if (version === 1) {
+      const item = checked.drafts[0];
+      const draft = item ? Object.fromEntries(Object.entries(item).filter(([key]) => key !== 'tabId')) : null;
+      stored = { version: 1, recent: checked.recent, draft };
+    }
+    const bytes = Buffer.from(JSON.stringify(stored), 'utf8');
     if (bytes.length > MAX_STATE_BYTES) throw new Error('草稿超过本地恢复数据大小限制。');
     const dest = this.loaded.dest;
     await files.atomicWrite(dest.path, bytes, {
-      beforeCommit: () => files.destinationUnchanged(dest), exists: !!dest.stat, mode: 0o600
+      beforeCommit: async () => guard() && await files.destinationUnchanged(dest) && guard(),
+      exists: !!dest.stat, mode: 0o600
     });
     const current = await files.destinationInfo(dest.path, STATE_EXT);
     if (!current.stat) throw new Error('本地恢复数据提交失败。');
-    this.loaded = { dest: current, data: next };
+    this.loaded = { dest: current, data: checked };
   }
   listRecent() {
     return this.run((state) => state.recent.map((entry) => ({ ...entry })));
@@ -204,64 +241,127 @@ class SessionState {
       const p = documentPath(request);
       const entry = state.recent.find((item) => files.fileKey(item.path) === files.fileKey(p));
       if (!entry) return null;
-      // Canonical-only read rejects a replaced symlink/directory before reading.
       return files.readDocument(entry.path, { canonicalOnly: true });
     });
   }
   saveDraft(args, record) {
-    const draft = createDraft(args, record);
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('无效的草稿。');
+    const { tabId: requestedId, ...payload } = args;
+    const tabId = validateTabId(requestedId);
+    const draft = { tabId, ...createDraft(payload, record) };
     return this.run(async (state) => {
-      if (this.recoveryPending) return false;
-      await this.commit({ ...state, draft });
-      this.draftRevision++;
-      this.clearPermit = null;
+      if (this.pending.has(tabId)) return false;
+      const others = state.drafts.filter((old) => old.tabId !== tabId);
+      if (others.length >= MAX_DRAFTS) return false;
+      await this.commit({ ...state, drafts: [...others, draft] });
+      this.bump(tabId);
       return true;
     });
   }
+  // Legacy entry-point retains its original one-draft confirmation contract.
   recoverDraft(decide) {
     return this.run(async (state) => {
-      if (!this.recoveryPending || state.draft === null) return null;
-      const choice = await decide({ name: state.draft.name, updatedAt: state.draft.updatedAt });
-      if (choice === 'later') return null;
+      const draft = state.drafts.find((item) => item.tabId === LEGACY_TAB && this.pending.has(item.tabId));
+      if (!draft) return null;
+      const choice = await decide({ name: draft.name, updatedAt: draft.updatedAt });
       if (choice === 'discard') {
-        await this.commit({ ...state, draft: null });
-        this.recoveryPending = false;
-        this.draftRevision++;
-        this.clearPermit = null;
+        await this.commit({ ...state, drafts: state.drafts.filter((item) => item.tabId !== LEGACY_TAB) });
+        this.pending.delete(LEGACY_TAB);
+        this.bump(LEGACY_TAB);
         return null;
       }
       if (choice !== 'restore') return null;
-      const restored = await restoreDraft(state.draft);
-      this.recoveryPending = false;
+      const restored = await restoreDraft(draft);
+      this.pending.delete(LEGACY_TAB);
       return restored;
     });
   }
-  captureClear() {
-    return this.run(() => this.recoveryPending ? null : this.draftRevision);
+  recoverDrafts(decide) {
+    return this.run(async (state) => {
+      const pending = state.drafts.filter((item) => this.pending.has(item.tabId));
+      if (!pending.length) return [];
+      const choice = await decide(pending.map(({ tabId, name, updatedAt }) => ({ tabId, name, updatedAt })));
+      if (choice === 'discard') {
+        const ids = new Set(pending.map((item) => item.tabId));
+        await this.commit({ ...state, drafts: state.drafts.filter((item) => !ids.has(item.tabId)) });
+        for (const tabId of ids) {
+          this.pending.delete(tabId);
+          this.bump(tabId);
+        }
+        return [];
+      }
+      if (choice !== 'restore') return [];
+      const restored = [];
+      const seenPaths = new Set();
+      for (const draft of pending) {
+        const result = await restoreDraft(draft);
+        // If multiple historical editors referred to one physical document,
+        // authorize only one to save at that path. Others recover detached.
+        if (result.record) {
+          const key = files.fileKey(result.record.path);
+          if (seenPaths.has(key)) {
+            result.record = null;
+            result.info.path = null;
+            result.info.mtimeMs = null;
+            result.info.conflict = true;
+          } else seenPaths.add(key);
+        }
+        restored.push({ record: result.record, info: { tabId: draft.tabId, ...result.info } });
+      }
+      for (const draft of pending) this.pending.delete(draft.tabId);
+      return restored;
+    });
   }
-  grantClear(ticket) {
+  captureClear(tabId = LEGACY_TAB) {
+    tabId = validateTabId(tabId);
+    return this.run(() => this.pending.has(tabId) ? null : Object.freeze({
+      tabId, revision: this.versionOf(tabId)
+    }));
+  }
+  grantClear(ticket, tabId = LEGACY_TAB) {
+    tabId = validateTabId(tabId);
     return this.run(() => {
-      if (ticket === null || this.recoveryPending || ticket !== this.draftRevision) return false;
-      this.clearPermit = ticket;
+      if (!ticket || ticket.tabId !== tabId || this.pending.has(tabId) ||
+          ticket.revision !== this.versionOf(tabId)) return false;
+      this.clearPermits.set(tabId, ticket.revision);
       return true;
     });
   }
-  clearDraft({ cleanCurrent = null } = {}) {
+  clearDraft({ cleanCurrent = null, tabId = LEGACY_TAB } = {}) {
+    tabId = validateTabId(tabId);
     return this.run(async (state) => {
-      if (this.recoveryPending) return false;
-      if (state.draft === null) return true;
-      // A clean, non-pending active document represents actual undo-to-base.
-      // Otherwise a verified save/discard grants only its exact draft version.
-      const clean = cleanCurrent && cleanCurrent.name === state.draft.name &&
-        (state.draft.path === null ? cleanCurrent.path === null :
-          typeof cleanCurrent.path === 'string' && files.fileKey(state.draft.path) === files.fileKey(cleanCurrent.path));
-      if (!clean && this.clearPermit !== this.draftRevision) return false;
-      await this.commit({ ...state, draft: null });
-      this.draftRevision++;
-      this.clearPermit = null;
+      if (this.pending.has(tabId)) return false;
+      const draft = state.drafts.find((item) => item.tabId === tabId);
+      if (!draft) return true;
+      const clean = cleanCurrent && cleanCurrent.name === draft.name &&
+        (draft.path === null ? cleanCurrent.path === null :
+          typeof cleanCurrent.path === 'string' && files.fileKey(draft.path) === files.fileKey(cleanCurrent.path));
+      if (!clean && this.clearPermits.get(tabId) !== this.versionOf(tabId)) return false;
+      await this.commit({ ...state, drafts: state.drafts.filter((item) => item.tabId !== tabId) });
+      this.bump(tabId);
+      return true;
+    });
+  }
+  // Native window-close confirmation authorizes only the listed active tabs.
+  // Defer-pending IDs are still untouchable even on aggregate discard.
+  clearConfirmedTabs(tabIds, { tickets = null, guard = () => true } = {}) {
+    if (!Array.isArray(tabIds) || tabIds.length > MAX_DRAFTS) throw new Error('无效的标签页列表。');
+    const requested = new Set(tabIds.map(validateTabId));
+    return this.run(async (state) => {
+      if (!guard()) return false;
+      const cleared = state.drafts.filter((item) => requested.has(item.tabId) && !this.pending.has(item.tabId));
+      if (!cleared.length) return true;
+      // A concurrently protected edit must not be erased by an older prompt.
+      if (tickets && cleared.some(({tabId}) => {
+        const ticket = tickets.get(tabId);
+        return !ticket || ticket.tabId !== tabId || ticket.revision !== this.versionOf(tabId);
+      })) return false;
+      const ids = new Set(cleared.map((item) => item.tabId));
+      await this.commit({ ...state, drafts: state.drafts.filter((item) => !ids.has(item.tabId)) }, { guard });
+      for (const id of ids) this.bump(id);
       return true;
     });
   }
 }
 
-module.exports = { SessionState, STATE_NAME, MAX_STATE_BYTES, MAX_RECENT };
+module.exports = { SessionState, STATE_NAME, MAX_STATE_BYTES, MAX_RECENT, MAX_DRAFTS, LEGACY_TAB, validateTabId };

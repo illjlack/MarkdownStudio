@@ -3,7 +3,7 @@
  * Serialize renderer-side draft writes, so closing out one document cannot
  * accidentally erase a later edit while the main-process state I/O is pending.
  */
-export function createRecoveryCoordinator(native, { getSession, isDirty, setStatus, delay = 350 }) {
+export function createRecoveryCoordinator(native, { getSession, isDirty, setStatus, delay = 350, tabId = null }) {
   let timer = null;
   let generation = 0;
   let chain = Promise.resolve();
@@ -19,7 +19,7 @@ export function createRecoveryCoordinator(native, { getSession, isDirty, setStat
       // A newer change may have scheduled an edit, but clearing the last
       // persisted document before persisting the new snapshot is still valid.
       let ok = false;
-      try { ok = !!(await native.clearDraft()); } catch { /* don't lose source text */ }
+      try { ok = !!(await native.clearDraft(...(tabId === null ? [] : [tabId]))); } catch { /* don't lose source text */ }
       if (generation === current) setStatus(ok ? '' : '保留以前的草稿', !ok);
       return ok;
     });
@@ -29,7 +29,8 @@ export function createRecoveryCoordinator(native, { getSession, isDirty, setStat
     const s = getSession();
     const snapshot = {
       path: s.path || null, name: s.name, text: s.text, bom: !!s.bom,
-      eol: s.eol, encoding: s.encoding, mtimeMs: s.mtimeMs
+      eol: s.eol, encoding: s.encoding, mtimeMs: s.mtimeMs,
+      ...(tabId === null ? {} : {tabId})
     };
     return queue(async () => {
       if (generation !== current) return false;

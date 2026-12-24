@@ -1,6 +1,6 @@
 {
   "name": "markdown-studio",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Offline Windows-first Markdown editor with a clean reading renderer",
   "private": true,
   "main": "src/main.cjs",
@@ -8,7 +8,8 @@
     "build": "node scripts/build.cjs",
     "start": "npm run build && electron .",
     "test": "node tests/smoke.cjs",
-    "package": "npm run build && node scripts/package.cjs"
+    "package": "npm run build && node scripts/package.cjs",
+    "postinstall": "node scripts/patch-codemirror.cjs"
   },
   "engines": {
     "node": ">=22"
@@ -16,8 +17,15 @@
   "dependencies": {
     "@codemirror/autocomplete": "6.20.4",
     "@codemirror/commands": "6.11.2",
+    "@codemirror/lang-cpp": "6.0.3",
+    "@codemirror/lang-css": "6.3.1",
+    "@codemirror/lang-html": "6.4.12",
+    "@codemirror/lang-javascript": "6.2.5",
+    "@codemirror/lang-json": "6.0.2",
     "@codemirror/lang-markdown": "6.5.3",
+    "@codemirror/lang-python": "6.2.1",
     "@codemirror/language": "6.13.1",
+    "@codemirror/legacy-modes": "6.5.5",
     "@codemirror/lint": "6.9.8",
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",

@@ -84,13 +84,16 @@ if (!ownsProfile) {
     const differentVersion = recognized && request.version !== APP_VERSION;
     // Preserve legacy Open-with forwarding. A known request from a different
     // new version is not opened in the wrong version; its launcher will warn.
-    const queued = !differentVersion && externalOpen.enqueue(argv);
+    const queued = !differentVersion && externalOpen.enqueue(argv, { forwarded: true });
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
       if (queued) mainWindow.webContents.send(channel('externalOpen'));
     }
-    if (recognized && !differentVersion && (argv?.[1] !== '--open-with' || queued)) {
+    // A misplaced or rejected explicit request is not an ordinary duplicate
+    // launch. Do not acknowledge it as successfully handed off.
+    const fileRequested = Array.isArray(argv) && argv.slice(1).includes('--open-with');
+    if (recognized && !differentVersion && (!fileRequested || queued)) {
       void launchAck.acknowledge(request, APP_VERSION);
     }
   });

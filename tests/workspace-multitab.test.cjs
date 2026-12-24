@@ -242,3 +242,37 @@ test('ordinary relative image names encoded once with #/% and oversized image di
   assert.equal(await files.readLocalAsset(f.aRecord,'huge.png'),null);
   assert.equal(await files.readLocalAsset(f.aRecord,'%252e%252e/huge.png'),null);
 });
+
+test('exact Windows Electron second-instance Open-with argv normalizes only the observed framework token',()=> {
+  const opts={packaged:true,platform:'win32'},forwarded={...opts,forwarded:true};
+  const exe='MarkdownStudio.exe',flag='--allow-file-access-from-files';
+  const good='C:\\qa space\\合成文档.md',extra='C:\\qa\\another.markdown';
+  const observed=[exe,'--open-with',flag,good];
+  assert.equal(parseOpenWith(observed,forwarded),good);
+  assert.equal(parseOpenWith([...observed,'--original-process-start-time=123456'],forwarded),good);
+  assert.equal(parseOpenWith(observed,opts),null,'raw startup does not accept the framework token');
+  assert.equal(parseOpenWith(observed,{...forwarded,packaged:false}),null);
+  assert.equal(parseOpenWith(observed,{...forwarded,platform:'linux'}),null);
+  for(const bad of [
+    [exe,'--open-with',flag,flag,good],
+    [exe,'--open-with',good,flag],
+    [exe,flag,'--open-with',good],
+    [exe,'--open-with',flag+'=true',good],
+    [exe,'--open-with',flag,'--arbitrary',good],
+    [exe,'--open-with',flag,good,extra],
+    [exe,'--open-with',flag,good,'--original-process-start-time=no'],
+    [...observed,'--original-process-start-time=1','--original-process-start-time=2'],
+    [exe,'--open-with',flag,'relative.md'],
+    [exe,'--open-with',flag,'C:relative.md'],
+    [exe,'--open-with',flag,'C:\\qa\\x.md:hidden'],
+    [exe,'--open-with',flag,'C:\\qa\\x.txt'],
+    [exe,'--open-with',flag,'\\\\?\\C:\\qa\\x.md'],
+    [exe,flag,good],
+    [exe,'--open-with',flag]
+  ])assert.equal(parseOpenWith(bad,forwarded),null,JSON.stringify(bad));
+  const queue=new ExternalOpenQueue(opts);
+  assert.equal(queue.enqueue(observed),false);
+  assert.equal(queue.enqueue(observed,{forwarded:true}),true);
+  assert.equal(queue.enqueue([exe,'--open-with',flag,good.toUpperCase()],{forwarded:true}),true);
+  assert.deepEqual(queue.drain(),[good],'same explicitly selected document dedupes');
+});

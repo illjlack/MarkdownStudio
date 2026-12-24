@@ -115,11 +115,11 @@ test('actual current main: same-version stays silent, focuses existing window an
   });
   assert.match(primary.windows[0].title,/合成未保存\.md/);
   assert.ok(primary.windows[0].title.includes(VERSION));
-  const duplicate=startHost(f.profile,lock);
+  const duplicate=startHost(f.profile,lock,{argv:['MarkdownStudio.exe','--allow-file-access-from-files']});
   await until(()=>duplicate.quitCalls===1);
   assert.deepEqual(duplicate.notices,[]);assert.equal(duplicate.windows.length,0);assert.equal(duplicate.handlers.size,0);
   assert.strictEqual(lock.holder,primary);assert.equal(primary.quitCalls,0);assert.equal(primary.focusCalls,1);
-  const opened=startHost(f.profile,lock,{argv:['MarkdownStudio.exe','--open-with','C:\\qa\\synthetic.md']});
+  const opened=startHost(f.profile,lock,{argv:['MarkdownStudio.exe','--open-with','--allow-file-access-from-files','C:\\qa\\synthetic.md']});
   await until(()=>opened.quitCalls===1);
   assert.deepEqual(opened.notices,[]);assert.equal(opened.windows.length,0);
   assert.equal(primary.focusCalls,2);assert.ok(primary.sent.some(([name])=>name==='markdown-studio:externalOpen'));
@@ -128,7 +128,7 @@ test('actual current main: same-version stays silent, focuses existing window an
   // queue without reading any Windows paths from the Linux host.
   for(let i=0;i<7;i++)primary.app.emit('second-instance',{},['old.exe','--open-with','C:\\qa\\'+i+'.md'],f.profile,undefined);
   const before=await fs.readFile(path.join(f.profile,ACK_NAME));
-  const overflow=startHost(f.profile,lock,{argv:['MarkdownStudio.exe','--open-with','C:\\qa\\overflow.md']});
+  const overflow=startHost(f.profile,lock,{argv:['MarkdownStudio.exe','--open-with','--allow-file-access-from-files','C:\\qa\\overflow.md']});
   await until(()=>overflow.quitCalls===1);
   assert.equal(overflow.notices.length,1);assert.equal(overflow.windows.length,0);
   assert.deepEqual(await fs.readFile(path.join(f.profile,ACK_NAME)),before);
@@ -177,4 +177,21 @@ test('recognized different new version is never acknowledged or forwarded; dialo
   assert.equal(other.focusCalls,1);assert.ok(!other.sent.some(([name])=>name==='markdown-studio:externalOpen'));
   assert.strictEqual(lock.holder,other);await assert.rejects(fs.access(path.join(f.profile,ACK_NAME)));
   assert.deepEqual(await fs.readFile(f.recovery),f.record);other.app.quit();
+});
+
+test('misplaced or duplicated Open-with framework token is denied and never silently acknowledged',async t=>{
+  const f=await fixture(t),lock={};
+  const primary=startHost(f.profile,lock);
+  await until(()=>primary.windows.length===1&&primary.handlers.size);
+  const wrong=startHost(f.profile,lock,{argv:['MarkdownStudio.exe','--allow-file-access-from-files','--open-with','C:\\qa\\synthetic.md']});
+  await until(()=>wrong.quitCalls===1);
+  assert.equal(wrong.notices.length,1);
+  const duplicate=startHost(f.profile,lock,{argv:['MarkdownStudio.exe','--open-with','--allow-file-access-from-files','--allow-file-access-from-files','C:\\qa\\synthetic.md']});
+  await until(()=>duplicate.quitCalls===1);
+  assert.equal(duplicate.notices.length,1);
+  assert.ok(!primary.sent.some(([name])=>name==='markdown-studio:externalOpen'));
+  await assert.rejects(fs.access(path.join(f.profile,ACK_NAME)));
+  assert.strictEqual(lock.holder,primary);
+  assert.deepEqual(await fs.readFile(f.recovery),f.record);
+  primary.app.quit();
 });

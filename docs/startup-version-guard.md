@@ -22,3 +22,11 @@ Windows 0.4.0 正在使用默认应用资料目录时，再启动使用同一目
 `tests/launch-ack.test.cjs` 和 `tests/startup-guard.test.cjs` 覆盖同版确认/普通启动与有效 Open-with、跨版本、未知、陈旧响应、队列上限、文件损坏与重定向、超时、原生提示fallback、标题更新、合成草稿及原文保真。后者使用实际生产 main.cjs 与受控 Electron host；可指定 `MDS_LEGACY_04_MAIN`、`MDS_LEGACY_05_MAIN` 使用从已验证 Git 提交导出的真实历史主进程源码。host 模拟真实 Electron 单例事件而非 Windows GUI，不代表原生窗口已实测。
 
 实际 Windows 验收需以独立合成配置目录和冻结候选二进制测试：0.4/0.5 在运行时启动 0.5.1 必须有提示、旧窗口/合成原文和草稿保持；同版普通启动与有效 Open-with 应无误提示；确认提示正常退出，正常关旧后新版本启动成功且标题/About 可辨认。应用层无对旧草稿或原文的写入；Electron/Windows 自身可能维护正常运行缓存与锁元数据，不承诺这些底层字节完全不变化。无实际用户电脑或真实工作文档参与开发。
+
+## Windows 实际 Open-with 转发兼容（0.5.1 候选修订2）
+
+首次候选实际 Windows 复验中，0.4/0.5 旧版冲突提示、旧草稿保留及同版普通重复启动已通过；同版显式 Open-with 实测收到 Electron 转发数组 `[exe, '--open-with', '--allow-file-access-from-files', absoluteMarkdownPath]`，而原严格 parser 只接受标记直接后接路径，导致误拒并显示冲突提示。
+
+本修订只在已持锁主实例的 Electron `second-instance` 入口，允许从所观察的固定位置剔除**至多一个完全相同的框架 token**，再使用原有严格单文件、绝对路径、Markdown 扩展、ADS/设备路径/相对路径排除和可选数字启动时间标记检查。普通 raw startup 不接受此额外 token；重复、错位、其他未知开关、多个文件、非法路径均拒绝。不论这个完全相同的 token 来自框架还是发送者，其文本既不会成为授权，也不会被启用/附加给 Chromium；真实授权仍仅来自明确 Open-with 选择及原有路径校验。不改变 BrowserWindow、session、安全设置、资源读取范围或队列上限。
+
+同版事件存在明确 Open-with 标记却未通过授权/入队时不能当作普通重复启动 ACK。新增真实捕获形状回归与不合规参数拒绝测试；修订包仍需在 Windows 对确切候选二进制实际验证同版转发至授权文件且无误提示。

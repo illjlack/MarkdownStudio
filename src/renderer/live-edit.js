@@ -431,6 +431,15 @@ const liveTheme = EditorView.theme({
   },
   '.cm-live-bullet': { color: '#626262', paddingRight: '0.15em' },
   '.cm-live-list-mark': { color: '#626262', fontVariantNumeric: 'tabular-nums' },
+  // Active code keeps its native highlighted body. Only the opening fence
+  // is replaced by a quiet, accessible language label on its own line.
+  '.cm-live-code-language': {
+    fontFamily:'system-ui,"Microsoft YaHei UI",sans-serif',fontSize:'12px',fontWeight:'500',
+    lineHeight:'inherit',color:'#747474',background:'transparent',border:'0',
+    borderRadius:'3px',padding:'0 4px',maxWidth:'100%',textOverflow:'ellipsis',
+    overflow:'hidden',whiteSpace:'nowrap',cursor:'pointer',verticalAlign:'baseline',
+  },
+  '.cm-live-code-language:hover': {background:'transparent',color:'#494949',textDecoration:'underline'},
   '.cm-live-raw-line': { fontFamily: '"Cascadia Code", Consolas, monospace', fontSize: '0.9em' },
 });
 

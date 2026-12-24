@@ -3,12 +3,13 @@ import { syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, keymap, WidgetType } from '@codemirror/view';
 import { renderReadonlyBlock, disposeRenderedContent } from './preview.js';
 import { installTableCells, detachTableCells, finishTableCell } from './table-cell-edit.js';
-import { inlineActivation } from './live-syntax.js';
+import { inlineActivation, sourceTouched } from './live-syntax.js';
 import { ActiveDiagramPreview } from './active-diagram-preview.js';
 
 // The editor's Markdown text remains authoritative. Rich inactive blocks are
 // disposable decorations, not HTML-backed editable surfaces. A standalone
-// block always reveals its exact source when touched by the caret/selection.
+// block reveals its native source when touched by the caret/selection. The
+// active fenced-code presentation hides only untouched fence characters.
 export const liveRefresh = StateEffect.define();
 export const liveInvalidateAssets = StateEffect.define();
 const MAX_BLOCK_CHARS = 128 * 1024;
@@ -78,7 +79,7 @@ export function richBlockCandidate(node, state) {
   if (last.to > node.to && /[^ \t]/.test(doc.sliceString(node.to, last.to))) return null;
   const from = first.from, to = last.to;
   if (to <= from || to - from > MAX_BLOCK_CHARS) return null;
-  let kind;
+  let kind, codeFences;
   if (node.name === 'FencedCode') {
     const kids = children(node);
     const open = kids[0], close = kids.at(-1);
@@ -87,8 +88,23 @@ export function richBlockCandidate(node, state) {
     if (!open || open.name !== 'CodeMark' || !close || close === open || close.name !== 'CodeMark' ||
         doc.lineAt(open.from).number === doc.lineAt(close.from).number) return null;
     const info = kids.find(child => child.name === 'CodeInfo');
-    const label = info ? doc.sliceString(info.from, info.to).trim().split(/\s+/)[0].toLowerCase() : '';
-    kind = label === 'mermaid' ? 'mermaid' : 'fenced-code';
+    const language = info ? doc.sliceString(info.from, info.to).trim().split(/\s+/)[0] : '';
+    kind = language.toLowerCase() === 'mermaid' ? 'mermaid' : 'fenced-code';
+    // Only complete, top-level fenced blocks with a physical body line get
+    // the quiet active code header. Never hide newlines, inferred delimiters,
+    // empty blocks without a body line, or the Mermaid input fence.
+    if (kind === 'fenced-code' && last.number > first.number + 1 &&
+        doc.lineAt(open.from).number === first.number &&
+        doc.lineAt(close.from).number === last.number &&
+        (!info || doc.lineAt(info.from).number === first.number) &&
+        first.to > first.from && last.to > last.from) {
+      const label = language.length > 80 ? language.slice(0, 80) + '…' : language || '代码';
+      codeFences = {
+        open: { from:first.from, to:first.to, source:doc.sliceString(first.from,first.to),
+          target:info?.from ?? open.to, label },
+        close: { from:last.from, to:last.to },
+      };
+    }
   } else if (node.name === 'Table') {
     if (needsDocumentContext(node, state)) return null;
     kind = 'table';
@@ -106,7 +122,7 @@ export function richBlockCandidate(node, state) {
       else return null;
     } else return null;
   } else return null;
-  return { from, to, kind, source: doc.sliceString(from,to), lines: last.number-first.number+1 };
+  return { from, to, kind, source: doc.sliceString(from,to), lines: last.number-first.number+1, codeFences };
 }
 
 const labels = {
@@ -129,6 +145,60 @@ function quickSourcePosition(block) {
     return from+at;
   }
   return from;
+}
+
+// A small label on the original opening line, not a second editable
+// surface. Both physical newlines and every original source byte remain
+// in EditorState.doc. Accessing either fence via the source selection
+// reveals it; clicking this label enters the actual opening fence.
+class CodeLanguageHeader extends WidgetType {
+  constructor(header, interaction, epoch) {
+    super();
+    this.header=header;
+    this.interaction=interaction;
+    this.epoch=epoch;
+    this.scope=scopeOf(interaction);
+  }
+  eq(other) {
+    const a=this.header, b=other?.header;
+    return other instanceof CodeLanguageHeader && this.epoch===other.epoch &&
+      Object.is(this.scope,other.scope) && this.interaction===other.interaction &&
+      a.from===b.from && a.to===b.to && a.target===b.target &&
+      a.source===b.source && a.label===b.label;
+  }
+  toDOM(view) {
+    const button=view.dom.ownerDocument.createElement('button');
+    button.type='button';
+    button.className='cm-live-code-language';
+    button.textContent=this.header.label;
+    button.title='编辑代码块语言及原始围栏';
+    button.setAttribute('aria-label','代码语言：'+this.header.label+'，编辑原始围栏');
+    button.setAttribute('contenteditable','false');
+    button.addEventListener('mousedown',event=>{
+      if(event.button===0)event.preventDefault();
+    });
+    button.addEventListener('click',event=>{
+      event.preventDefault();event.stopPropagation();
+      const {from,to,source,target}=this.header;
+      if(view.composing||view.compositionStarted||this.interaction.isComposing?.()||
+         this.interaction.destroyed?.()||!Object.is(this.scope,scopeOf(this.interaction))||
+         !finishTableCell(view,{focus:false})||view.state.doc.sliceString(from,to)!==source)return;
+      view.dispatch({selection:EditorSelection.cursor(target,1),scrollIntoView:true,userEvent:'select.pointer'});
+      view.focus();
+    });
+    return button;
+  }
+  ignoreEvent(){return true;}
+}
+const hiddenClosingFence=Decoration.replace({inclusive:false});
+function renderActiveCodeFences(ranges,block,state,interaction,epoch) {
+  if(!block.codeFences)return;
+  const {open,close}=block.codeFences;
+  if(!sourceTouched(open,state.selection)){
+    ranges.push(Decoration.replace({widget:new CodeLanguageHeader(open,interaction,epoch),inclusive:false})
+      .range(open.from,open.to));
+  }
+  if(!sourceTouched(close,state.selection))ranges.push(hiddenClosingFence.range(close.from,close.to));
 }
 
 class RichBlock extends WidgetType {
@@ -297,6 +367,7 @@ export function createRichBlockField(interaction) {
     for (const block of blocks) {
       if(block.inline ? revealInline(block,true) : intersects(block,active)){
         const selected=state.selection.main;
+        if(block.kind==='fenced-code')renderActiveCodeFences(ranges,block,state,interaction,epoch);
         // While editing one closed Mermaid unit, append a zero-length
         // preview *after* its last source line. This is not a replacement:
         // the complete fence remains native editable Markdown. Selections

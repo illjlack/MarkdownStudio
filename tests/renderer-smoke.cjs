@@ -85,21 +85,36 @@ async function saveScreenshot(name){await page.screenshot({path:path.join(s.outp
     await step('single reading mode and responsive diagram layout',async()=>{
       await page.getByTestId('mode-reading').click();
       const results=[];
-      for(const width of [1366,920,780]){
+      for(const width of [1600,1366,920,780,640,390]){
         await page.setViewportSize({width,height:850});
         await page.waitForTimeout(300);
         const result=await page.evaluate(()=>{
           const h=document.documentElement;
           const r=document.querySelector('.reading-content');
-          return {viewport:innerWidth,pageWidth:h.scrollWidth,bodyWidth:document.body.scrollWidth,
+          const controls=[...document.querySelectorAll('.topbar [data-testid]')].map(e=>{
+            const b=e.getBoundingClientRect();
+            const visible=b.width>0&&b.height>0&&getComputedStyle(e).visibility==='visible';
+            const hit=document.elementFromPoint(b.left+b.width/2,b.top+b.height/2);
+            return {name:e.dataset.testid,left:Math.round(b.left),right:Math.round(b.right),bottom:Math.round(b.bottom),visible,clickable:!!hit&&(hit===e||e.contains(hit))};
+          });
+          return {viewport:innerWidth,pageWidth:h.scrollWidth,bodyWidth:document.body.scrollWidth,controls,
             readingWidth:Math.round(r.getBoundingClientRect().width),
+            overflow:[...document.querySelectorAll('.topbar,.topbar *, .docbar,.docbar *,.workspace,.outline-pane,.preview-pane')].filter(e=>e.getBoundingClientRect().right>innerWidth+2).map(e=>({tag:e.tagName,cls:e.className.toString(),right:Math.round(e.getBoundingClientRect().right),label:e.textContent.slice(0,80)})).slice(0,12),
             diagrams:[...r.querySelectorAll('.diagram[data-diagram]')].map(x=>Math.round(x.getBoundingClientRect().right))};
         });
-        assert.ok(result.pageWidth<=result.viewport+2);
-        assert.ok(result.bodyWidth<=result.viewport+2);
-        assert.ok(result.diagrams.every(x=>x<=result.viewport+2));
         await saveScreenshot('renderer-reading-'+width+'.png');
-        results.push(result);
+        assert.ok(result.pageWidth<=result.viewport+2,'horizontal overflow: '+JSON.stringify(result));
+        assert.ok(result.bodyWidth<=result.viewport+2,'body overflow: '+JSON.stringify(result));
+        assert.ok(result.diagrams.every(x=>x<=result.viewport+2),'diagram escapes window: '+JSON.stringify(result));
+        assert.ok(result.controls.every(c=>c.visible&&c.clickable&&c.left>=0&&c.right<=result.viewport+2),'topbar controls clipped or obscured: '+JSON.stringify(result.controls));
+        if(width===390&&await page.getByTestId('recent').count()){
+          await page.getByTestId('recent').click();
+          const recent=await page.locator('#recent-list').boundingBox();
+          assert.ok(recent&&recent.x>=0&&recent.x+recent.width<=width+2&&recent.y>=0,'recent popup clipped in narrow window');
+          await saveScreenshot('renderer-recent-390.png');
+          await page.getByTestId('recent').click();
+        }
+        results.push({...result,controls:result.controls.map(c=>({name:c.name,right:c.right,clickable:c.clickable}))});
       }
       return results;
     });

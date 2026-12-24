@@ -1,4 +1,4 @@
-import { Annotation, EditorSelection, EditorState, Prec } from '@codemirror/state';
+import { Annotation, Compartment, EditorSelection, EditorState, Prec } from '@codemirror/state';
 import {
   EditorView, drawSelection, dropCursor, highlightActiveLine,
   highlightActiveLineGutter, keymap, lineNumbers, placeholder,
@@ -9,6 +9,7 @@ import {
   defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory, redo, undo,
 } from '@codemirror/commands';
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
+import { liveEditExtension } from './live-edit.js';
 
 // Markdown is the canonical document. Loading another file resets the previous
 // history and never reports a programmatic replacement as a user edit.
@@ -219,11 +220,13 @@ function formatMarkdown(view, kind) {
 }
 
 /** Selection callbacks receive (line, column, offset), with 1-based line/column. */
-export function createEditor(container, { onChange, onSelectionChange } = {}) {
+export function createEditor(container, { onChange, onSelectionChange, liveEdit = false } = {}) {
   if (!container || typeof container.appendChild !== 'function') {
     throw new TypeError('createEditor requires a DOM container');
   }
   let view;
+  const liveMode = new Compartment();
+  let liveEnabled = !!liveEdit;
   let destroyed = false;
   let composing = false;
   let compositionTimer = null;
@@ -328,7 +331,12 @@ export function createEditor(container, { onChange, onSelectionChange } = {}) {
     }),
   ];
 
-  const createState = (text) => EditorState.create({ doc: text, extensions });
+  const createState = (text) => EditorState.create({
+    doc: text,
+    // Place the optional reading theme first so it can override source-only
+    // presentation settings without changing the source editor extensions.
+    extensions: [liveMode.of(liveEnabled ? liveEditExtension() : []), ...extensions],
+  });
   view = new EditorView({ state: createState(''), parent: container });
 
   function requireAlive() {
@@ -358,6 +366,21 @@ export function createEditor(container, { onChange, onSelectionChange } = {}) {
           annotations: [programmaticLoad.of(true), isolateHistory.of('full')],
         });
       }
+    },
+    // Opt-in visual mode, not a document conversion. Reconfiguring does not
+    // replace the EditorState or reset history/selection.
+    setLiveEdit(enabled) {
+      requireAlive();
+      const next = !!enabled;
+      if (next === liveEnabled) return true;
+      if (composing || view.composing || view.compositionStarted || pendingUserEdit) return false;
+      view.dispatch({ effects: liveMode.reconfigure(next ? liveEditExtension() : []) });
+      liveEnabled = next;
+      return true;
+    },
+    isLiveEdit() {
+      requireAlive();
+      return liveEnabled;
     },
     focus() {
       requireAlive();

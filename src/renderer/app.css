@@ -9,6 +9,14 @@ button:hover{background:var(--hover)}button:focus-visible{outline:2px solid #8fb
 .brand-mark{display:flex;align-items:center;justify-content:center;width:30px;height:30px;border:1px solid #d4d7dc;border-radius:8px;background:#f7f7f7;font-weight:750;font-size:17px}
 .brand-text{display:flex;flex-direction:column;line-height:1.2;gap:3px}.brand-text b{font-weight:650;font-size:14px}.brand-text span{font-size:11px;color:var(--muted)}
 .file-tools,.workspace-controls,.format-tools{display:flex;align-items:center;gap:2px}
+.recent-menu{position:relative;flex:none}
+.recent-menu summary{list-style:none;cursor:pointer;padding:6px 9px;border-radius:5px;white-space:nowrap}
+.recent-menu summary::-webkit-details-marker{display:none}.recent-menu summary:hover{background:var(--hover)}
+.recent-menu summary:focus-visible{outline:2px solid #8fb6da;outline-offset:1px}
+.recent-list{position:absolute;top:100%;left:0;z-index:20;width:min(330px,85vw);padding:6px;background:#fff;border:1px solid #ddd;border-radius:8px;box-shadow:0 5px 18px #00000010}
+.recent-item{width:100%;overflow:hidden;text-overflow:ellipsis;text-align:left;display:block;font-size:12px;padding:8px 10px}.recent-empty{color:var(--muted);padding:10px;font-size:12px}
+.draft-state:not(:empty){padding-left:12px;border-left:1px solid var(--line);margin-left:12px;color:var(--muted)}.draft-state[data-error=true]{color:#975b38}
+body:has(.mode-reading) #format-tools{visibility:hidden}
 .workspace-controls{margin-left:auto;gap:4px}.workspace-controls>button{border-color:#e0e2e4}
 .segmented{display:flex;gap:1px;background:#f4f4f5;border:1px solid #e2e3e6;border-radius:6px;padding:2px;margin-right:4px}.segmented button{padding:4px 10px}.segmented button[aria-pressed=true]{background:white;box-shadow:0 1px 2px #00000016;color:#222;font-weight:600}
 .docbar{height:42px;display:flex;align-items:center;gap:10px;flex:none;border-bottom:1px solid var(--line);padding:0 12px;background:#fcfcfc}
@@ -27,9 +35,28 @@ button:hover{background:var(--hover)}button:focus-visible{outline:2px solid #8fb
 .preview-scroll{flex:1;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;padding:24px 28px 60px;border:0}
 .preview-scroll .reading-content{min-width:0;max-width:900px;margin:0 auto;box-sizing:border-box;overflow-wrap:break-word}
 .mode-editor{grid-template-columns:190px minmax(0,1fr)}.mode-editor .preview-pane,.mode-editor .splitter{display:none}
+.mode-live{grid-template-columns:190px minmax(0,1fr)}.mode-live .preview-pane,.mode-live .splitter{display:none}
 .mode-reading{grid-template-columns:190px minmax(0,1fr)}.mode-reading .editor-pane,.mode-reading .splitter{display:none}.mode-reading .preview-scroll{padding-top:34px}.mode-reading .preview-label{display:none}
 .workspace.outline-hidden{grid-template-columns:minmax(0,var(--split-left,39%)) 5px minmax(0,1fr)}.workspace.outline-hidden .outline-pane{display:none}.workspace.outline-hidden.mode-editor,.workspace.outline-hidden.mode-reading{grid-template-columns:minmax(0,1fr)}
+.workspace.outline-hidden.mode-live{grid-template-columns:minmax(0,1fr)}
+@media(max-width:960px){.workspace.mode-live{grid-template-columns:145px minmax(0,1fr)}.workspace.outline-hidden.mode-live{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:760px){.workspace.mode-live,.workspace.outline-hidden.mode-live{grid-template-columns:minmax(0,1fr)}}
 .statusbar{height:30px;flex:none;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 14px;gap:12px;font-size:11px;color:var(--muted);white-space:nowrap}.statusbar>div:first-child{overflow:hidden;text-overflow:ellipsis}.status-right{display:flex;gap:16px}
 #status[data-error=true]{color:#975b38}
 @media(max-width:960px){.brand-text span{display:none}.topbar{gap:8px}.workspace{grid-template-columns:145px minmax(0,var(--split-left,39%)) 5px minmax(0,1fr)}.mode-editor,.mode-reading{grid-template-columns:145px minmax(0,1fr)}.preview-scroll{padding:15px 16px 40px}.document-name{max-width:140px}}
 @media(max-width:760px){.brand-text{display:none}.outline-pane{display:none}.workspace,.workspace.outline-hidden{grid-template-columns:minmax(0,var(--split-left,43%)) 5px minmax(0,1fr)}.mode-editor,.mode-reading,.workspace.outline-hidden.mode-editor,.workspace.outline-hidden.mode-reading{grid-template-columns:minmax(0,1fr)}.topbar{padding:4px 6px;gap:3px}.topbar button{padding:4px 5px}.docbar{padding:0 6px}.status-right{gap:6px}.preview-scroll{padding:12px 14px 30px}}
+
+/* Additional P1 controls (Recent + experimental live editor) need real
+   responsive space. Keep actions visible instead of clipping the top bar. */
+@media(max-width:860px){
+  .brand-text{display:none}
+}
+@media(max-width:700px){
+  .topbar{height:auto;min-height:59px;flex-wrap:wrap;padding:6px 8px;gap:4px 8px}
+  .file-tools{flex:1 1 auto;min-width:0;gap:2px}
+  .workspace-controls{flex:1 1 100%;margin-left:0;min-width:0;gap:4px;justify-content:space-between}
+  .segmented{flex:1 1 auto;min-width:0;margin-right:0}
+  .segmented button{flex:1 1 auto;padding:4px 6px}
+  .recent-menu summary{padding:4px 6px}
+  .recent-list{position:fixed;left:8px;right:8px;top:42px;width:auto;max-width:330px}
+}

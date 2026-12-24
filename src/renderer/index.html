@@ -15,10 +15,15 @@
     <button data-testid="open" data-action="open" title="打开 Ctrl+O">打开</button>
     <button data-testid="save" data-action="save" title="保存 Ctrl+S">保存</button>
     <button data-testid="save-as" data-action="saveAs" title="另存为 Ctrl+Shift+S">另存</button>
+    <details class="recent-menu" id="recent-menu">
+      <summary data-testid="recent" title="打开最近使用的文件">最近</summary>
+      <div class="recent-list" id="recent-list" aria-label="最近文件"></div>
+    </details>
   </div>
   <div class="workspace-controls" role="toolbar" aria-label="工作区">
     <div class="segmented">
       <button data-testid="mode-editor" data-mode="editor" aria-pressed="false">源码</button>
+      <button data-testid="mode-live" data-mode="live" aria-pressed="false" title="实验模式：当前编辑块显示原文，其他简单 Markdown 语法原位呈现；复杂图表仍可在双栏预览">即时（实验）</button>
       <button data-testid="mode-split" data-mode="split" aria-pressed="true">双栏</button>
       <button data-testid="mode-reading" data-mode="reading" aria-pressed="false">阅读</button>
     </div>
@@ -43,7 +48,7 @@
     <header>目录</header><nav id="outline" data-testid="outline" aria-label="文档目录"></nav>
   </aside>
   <section id="editor-pane" class="editor-pane">
-    <div class="pane-label">MARKDOWN <span>源文档</span></div>
+    <div class="pane-label" id="editor-label">MARKDOWN <span>源文档</span></div>
     <div id="editor" data-testid="editor" class="editor"></div>
   </section>
   <div id="splitter" class="splitter" role="separator" aria-orientation="vertical" aria-label="调整编辑和预览宽度" tabindex="0"></div>
@@ -53,7 +58,7 @@
   </section>
 </main>
 <footer class="statusbar">
-  <div><span id="status" data-testid="status" aria-live="polite">就绪</span></div>
+  <div><span id="status" data-testid="status" aria-live="polite">就绪</span><span class="draft-state" id="draft-state" aria-live="polite"></span></div>
   <div class="status-right"><span id="position">Ln 1, Col 1</span><span id="word-count">0 字符</span><span id="encoding">UTF-8 · LF</span><span>离线</span></div>
 </footer>
 <script src="css-data.js"></script>

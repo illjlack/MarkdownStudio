@@ -5,11 +5,16 @@ const channel = (name) => 'markdown-studio:' + name;
 const invoke = (name, args) => ipcRenderer.invoke(channel(name), args);
 const menuActions = new Set([
   'new', 'open', 'save', 'saveAs', 'undo', 'redo', 'find',
-  'exportHtml', 'exportPdf', 'editor', 'split', 'reading'
+  'exportHtml', 'exportPdf', 'editor', 'split', 'reading', 'live'
 ]);
 
 contextBridge.exposeInMainWorld('markdownNative', Object.freeze({
   openFile: () => invoke('openFile'),
+  listRecent: () => invoke('listRecent'),
+  openRecent: (path) => invoke('openRecent', path),
+  recoverDraft: () => invoke('recoverDraft'),
+  saveDraft: (args) => invoke('saveDraft', args),
+  clearDraft: () => invoke('clearDraft'),
   saveFile: (args) => invoke('saveFile', args),
   saveAs: (args) => invoke('saveAs', args),
   readAsset: (args) => invoke('readAsset', args),

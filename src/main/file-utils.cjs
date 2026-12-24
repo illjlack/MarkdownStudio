@@ -102,11 +102,17 @@ function sameIdentity(a, b) {
 }
 function hash(data) { return crypto.createHash('sha256').update(data).digest('hex'); }
 
-async function snapshot(filename, maxBytes = MAX_DOCUMENT_BYTES) {
-  const real = await fsp.realpath(validatePath(filename));
-  const fd = await fsp.open(real, 'r');
+async function snapshot(filename, maxBytes = MAX_DOCUMENT_BYTES, { canonicalOnly = false } = {}) {
+  const input = validatePath(filename);
+  const real = await fsp.realpath(input);
+  if (canonicalOnly && fileKey(real) !== fileKey(input)) throw new ConflictError();
+  const selected = await fsp.lstat(real);
+  if (!selected.isFile() || selected.isSymbolicLink()) throw new Error('只能打开普通文件。');
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  const fd = await fsp.open(real, flags);
   try {
     const a = await fd.stat();
+    if (!sameIdentity(identity(selected), identity(a))) throw new ConflictError();
     if (!a.isFile()) throw new Error('只能打开普通文件。');
     if (a.size > maxBytes) throw new Error('文件超过大小限制。');
     // Length-limited read prevents growth between stat and read from being unbounded.
@@ -125,9 +131,9 @@ async function snapshot(filename, maxBytes = MAX_DOCUMENT_BYTES) {
     return { path: real, bytes, sha256: hash(bytes), stat: identity(b) };
   } finally { await fd.close(); }
 }
-async function readDocument(filename) {
+async function readDocument(filename, options = {}) {
   extensionAllowed(filename);
-  const snap = await snapshot(filename);
+  const snap = await snapshot(filename, MAX_DOCUMENT_BYTES, options);
   extensionAllowed(snap.path);
   const format = decodeDocument(snap.bytes);
   const parent = await fsp.realpath(path.dirname(snap.path));

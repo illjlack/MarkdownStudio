@@ -42,3 +42,7 @@ node tests/smoke.cjs --packed "release/MarkdownStudio-win32-x64/MarkdownStudio.e
 | 发布包 | 独立目录复制，双击 EXE，首次打开、保存、编辑、导出；无 Python/Node/npm/网络运行时依赖 |
 
 对于用户真实文档，在本地测试时仅由用户授权选择，不放入仓库。合成样例不足以替代实际文档视觉审查。所有未通过、未运行事项记录到 TASKS，不因已实现就宣称验收。
+
+## P1 独立回归
+
+见 [P1 自动化验收计划](P1_QA_PLAN.md)。`offline-portability.cjs` 检查立即导出和搬迁离线重开；`recovery-renderer-smoke.cjs` 验证真实渲染器和恢复状态层，`session-state.test.cjs` 检查 durable state 和源文件权限。浏览器层验收不宣称真实 Linux/Windows Electron 桌面壳或物理输入法已通过。

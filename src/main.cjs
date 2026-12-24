@@ -8,6 +8,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const files = require('./main/file-utils.cjs');
+const { SessionState } = require('./main/session-state.cjs');
 
 const APP_NAME = 'Markdown Studio';
 const DIST = path.join(__dirname, '..', 'dist');
@@ -18,6 +19,8 @@ const MAX_EXPORT_BYTES = 64 * 1024 * 1024;
 const channel = (name) => 'markdown-studio:' + name;
 let mainWindow = null;
 let documentDirty = false;
+let currentDocument = null;
+let localState = null;
 let dialogBusy = false;
 let closeBusy = false;
 let allowCloseOnce = false;
@@ -29,6 +32,15 @@ if (process.env.MARKDOWN_STUDIO_USER_DATA) {
   const userData = files.validatePath(process.env.MARKDOWN_STUDIO_USER_DATA);
   app.setPath('userData', userData);
 }
+// The application manages one active document and one durable crash draft per
+// profile. Do not let parallel processes overwrite each other's recovery data.
+const ownsProfile = app.requestSingleInstanceLock();
+if (!ownsProfile) app.quit();
+else app.on('second-instance', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.focus();
+});
 
 function safeName(input, defaultName) {
   if (typeof input !== 'string') return defaultName;
@@ -48,6 +60,19 @@ function remember(record) {
   authorized.set(key, record);
   while (authorized.size > 8) authorized.delete(authorized.keys().next().value);
   return files.toFileInfo(record);
+}
+async function rememberOpened(record) {
+  const info = remember(record);
+  // A corrupt or unavailable local recovery profile must not prevent opening
+  // or saving a user-selected document.
+  try { await localState.rememberRecent(record.path); } catch {}
+  return info;
+}
+async function clearTicket() {
+  return localState.captureClear().catch(() => null);
+}
+async function grantClear(ticket) {
+  return localState.grantClear(ticket).catch(() => false);
 }
 function recordFor(pathFromRenderer) {
   try { return authorized.get(files.fileKey(files.validatePath(pathFromRenderer))) || null; }
@@ -256,24 +281,68 @@ function registerIpc() {
       filters: [{ name: 'Markdown 和文本', extensions: [...files.DOC_EXTENSIONS].map((ext) => ext.slice(1)) }]
     });
     if (result.canceled || !result.filePaths?.[0]) return null;
-    return remember(await files.readDocument(result.filePaths[0]));
+    return rememberOpened(await files.readDocument(result.filePaths[0]));
   }));
+
+  ipcCall('listRecent', async () => localState.listRecent().catch(() => []));
+  ipcCall('openRecent', async (requested) => {
+    // Only a previously authorized canonical document path is eligible.
+    try {
+      const record = await localState.openRecent(requested);
+      return record ? await rememberOpened(record) : null;
+    } catch { return null; }
+  });
+  ipcCall('saveDraft', async (args) => {
+    if (closeBusy || !args || typeof args !== 'object') return false;
+    try {
+      return await localState.saveDraft(args, args.path === null ? null : recordFor(args.path));
+    } catch { return false; }
+  });
+  ipcCall('clearDraft', async () => localState.clearDraft({
+    cleanCurrent: documentDirty ? null : currentDocument
+  }).catch(() => false));
+  ipcCall('recoverDraft', async () => {
+    if (closeBusy || documentDirty) return null;
+    const result = await exclusiveDialog(() => localState.recoverDraft(async ({ name, updatedAt }) => {
+      const answer = await dialog.showMessageBox(mainWindow, {
+        type: 'question', title: '恢复未保存的草稿',
+        message: '发现上次未保存的编辑内容：' + safeName(name, '未命名.md'),
+        detail: '草稿时间：' + new Date(updatedAt).toLocaleString('zh-CN') +
+          '\n只恢复编辑器内容，不会修改原文件。若原文件已改变，恢复内容须另存。',
+        buttons: ['恢复草稿', '放弃草稿', '下次启动再恢复'],
+        defaultId: 0, cancelId: 2, noLink: true
+      });
+      return answer.response === 0 ? 'restore' : answer.response === 1 ? 'discard' : 'later';
+    }));
+    if (!result) return null;
+    if (result.record) remember(result.record);
+    documentDirty = true;
+    currentDocument = { path: result.info.path, name: result.info.name };
+    mainWindow.setTitle('● ' + safeName(result.info.name, '未命名.md') + ' - ' + APP_NAME);
+    return result.info;
+  });
 
   ipcCall('saveFile', (args) => queueWrite(async () => {
     if (!args || typeof args !== 'object') throw new Error('无效的保存请求。');
     const record = recordFor(args.path);
     if (!record) throw new Error('目标文件未授权，必须从打开或另存为对话框选择。');
     const bytes = files.saveData(record, args.text);
+    const ticket = await clearTicket();
     if (!await files.unchanged(record, args.mtimeMs)) return { conflict: true };
     // No write at all for unchanged documents (preserve bytes and timestamps).
-    if (bytes.equals(record.bytes)) return files.toFileInfo(record);
+    if (bytes.equals(record.bytes)) {
+      await grantClear(ticket);
+      return files.toFileInfo(record);
+    }
     try {
       await files.atomicWrite(record.path, bytes, {
         beforeCommit: () => files.unchanged(record, args.mtimeMs),
         exists: true,
         mode: record.stat.mode
       });
-      return remember(await files.readDocument(record.path));
+      const info = await rememberOpened(await files.readDocument(record.path));
+      await grantClear(ticket);
+      return info;
     } catch (e) {
       if (e instanceof files.ConflictError) return { conflict: true };
       throw e;
@@ -293,8 +362,11 @@ function registerIpc() {
     const bytes = source && source.text === files.normalize(text) ? source.bytes :
       files.encodeDocument(text, source || format);
     return queueWrite(async () => {
+      const ticket = await clearTicket();
       await writeDestination(dest, bytes);
-      return remember(await files.readDocument(dest.path));
+      const info = await rememberOpened(await files.readDocument(dest.path));
+      await grantClear(ticket);
+      return info;
     });
   });
   ipcCall('readAsset', async (args) => {
@@ -328,13 +400,20 @@ function registerIpc() {
   ipcCall('confirmDiscard', async () => {
     if (!documentDirty) return true;
     if (dialogBusy || closeBusy) return false;
-    return (await exclusiveDialog(confirmDiscard)) === true;
+    const discarded = (await exclusiveDialog(confirmDiscard)) === true;
+    if (discarded) await grantClear(await clearTicket());
+    return discarded;
   });
   ipcMain.on(channel('setDocumentState'), (event, args) => {
     try {
       authenticated(event);
       if (!args || typeof args !== 'object') return;
       documentDirty = args.dirty === true;
+      // Remember the currently displayed document identity for undo-to-base
+      // cleanup. An arbitrary renderer-supplied path does not confer access.
+      const record = args.path === null ? null : recordFor(args.path);
+      currentDocument = typeof args.name === 'string' && args.name.length <= 255 &&
+        (args.path === null || record) ? { name: args.name, path: record?.path ?? null } : null;
       const name = safeName(args.name, '未命名.md');
       mainWindow.setTitle((documentDirty ? '● ' : '') + name + ' - ' + APP_NAME);
     } catch {}
@@ -371,6 +450,7 @@ function buildMenu() {
       menuItem('源码编辑', 'editor', 'CmdOrCtrl+1'),
       menuItem('双栏预览', 'split', 'CmdOrCtrl+2'),
       menuItem('沉浸阅读', 'reading', 'CmdOrCtrl+3'),
+      menuItem('即时编辑（实验）', 'live', 'CmdOrCtrl+4'),
       { type: 'separator' }, { role: 'togglefullscreen', label: '全屏' },
       { role: 'zoomIn', label: '放大' }, { role: 'zoomOut', label: '缩小' }, { role: 'resetZoom', label: '恢复缩放' }
     ] },
@@ -381,6 +461,7 @@ function buildMenu() {
 }
 function createWindow(ses) {
   documentDirty = false;
+  currentDocument = null;
   mainWindow = new BrowserWindow({
     title: APP_NAME,
     width: 1280, height: 880, minWidth: 640, minHeight: 480,
@@ -407,8 +488,10 @@ function createWindow(ses) {
     event.preventDefault();
     if (closeBusy || dialogBusy) return;
     closeBusy = true;
-    confirmDiscard().then((discard) => {
+    confirmDiscard().then(async (discard) => {
       if (discard && !win.isDestroyed()) {
+        await grantClear(await clearTicket());
+        await localState.clearDraft().catch(() => false);
         allowCloseOnce = true;
         win.close();
       }
@@ -424,6 +507,8 @@ function createWindow(ses) {
 }
 
 app.whenReady().then(() => {
+  if (!ownsProfile) return;
+  localState = new SessionState(app.getPath('userData'));
   const ses = session.fromPartition('markdown-studio-app');
   configureRestrictedSession(ses, (url) => fileAllowedByRoot(DIST, url));
   registerIpc();

@@ -2,6 +2,7 @@ import { EditorSelection, Prec, StateEffect, StateField } from '@codemirror/stat
 import { syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, keymap, WidgetType } from '@codemirror/view';
 import { renderReadonlyBlock, disposeRenderedContent } from './preview.js';
+import { installTableCells, detachTableCells, finishTableCell } from './table-cell-edit.js';
 
 // The editor's Markdown text remains authoritative. Rich inactive blocks are
 // disposable decorations, not HTML-backed editable surfaces. A standalone
@@ -112,6 +113,22 @@ const labels = {
   'setext-heading':'标题','video-block':'视频','attachment-block':'附件','attachment-inline':'附件',
 };
 
+function quickSourcePosition(block) {
+  const {from,source,kind}=block;
+  if(kind==='mermaid'||kind==='fenced-code'){
+    const newline=source.indexOf('\n');
+    if(newline>=0)return from+newline+1;
+  }
+  if(kind==='math-inline')return from+1;
+  if(kind==='math-block'){
+    const opening=source.indexOf('$$');
+    let at=opening+2;
+    while(at<source.length-2&&/\s/.test(source[at]))at++;
+    return from+at;
+  }
+  return from;
+}
+
 class RichBlock extends WidgetType {
   constructor(block, interaction, epoch) {
     super();
@@ -165,8 +182,9 @@ class RichBlock extends WidgetType {
     const edit = doc.createElement('button');
     edit.type = 'button';
     edit.className = 'cm-live-edit-block';
-    edit.textContent = '编辑原文';
+    edit.textContent = this.block.kind==='mermaid'?'编辑流程图':this.block.kind==='math-block'?'编辑公式': '编辑原文';
     edit.setAttribute('aria-label', '编辑' + (labels[this.block.kind] || '内容') + '原文');
+    edit.title=this.block.kind==='mermaid'||this.block.kind==='math-block'?'进入公式/图表源码，离开后即时预览':'编辑完整 Markdown 原文';
     root.append(content);
     if(!inline)root.append(edit);
     const scope=()=>scopeOf(this.interaction);
@@ -178,15 +196,16 @@ class RichBlock extends WidgetType {
     // DOM is removed. updateDOM only reuses byte-identical Markdown content.
     const current=()=>record.alive&&!this.interaction.destroyed?.()&&
       Object.is(mountedScope,scope())&&record.block.source===this.block.source;
-    const interactive = event => !!event.target?.closest?.('video,a.mds-attachment,audio,input,button:not(.cm-live-edit-block)');
+    const interactive = event => !!event.target?.closest?.('video,a.mds-attachment,audio,input,textarea,[data-cell-row][data-cell-column],button:not(.cm-live-edit-block)');
     const reveal = event => {
       if(interactive(event) || (event.button!=null && event.button!==0))return;
       event.preventDefault();
       event.stopPropagation();
-      if (!current() || view.composing || view.compositionStarted || this.interaction.isComposing?.()) return;
+      if (!current() || view.composing || view.compositionStarted || this.interaction.isComposing?.() ||
+          !finishTableCell(view,{focus:false})) return;
       const {from,to,source} = record.block;
       if (view.state.doc.sliceString(from,to) !== source) return;
-      view.dispatch({selection: EditorSelection.cursor(from), scrollIntoView:true});
+      view.dispatch({selection: EditorSelection.cursor(quickSourcePosition(record.block),1), scrollIntoView:true});
       view.focus();
     };
     // Clicking a rich block is an edit action, never HTML navigation.
@@ -206,7 +225,10 @@ class RichBlock extends WidgetType {
     }).then(result => {
       if (!current()) return;
       if (result?.errors?.length) root.dataset.renderState = 'error';
-      else root.dataset.renderState = 'ready';
+      else {
+        root.dataset.renderState = 'ready';
+        if(record.block.kind==='table')installTableCells(root,record,view,this.interaction);
+      }
       view.requestMeasure();
     }).catch(() => {
       if (!current()) return;
@@ -221,6 +243,7 @@ class RichBlock extends WidgetType {
     const record = widgetDOM.get(dom);
     if(record){
       record.alive=false;
+      detachTableCells(dom);
       // Pause media and clear data URLs/attachment state on a removed widget,
       // not just when the asynchronous render eventually notices staleness.
       disposeRenderedContent(record.content);
@@ -336,7 +359,21 @@ export function richBlockNavigation(field) {
     });
     return true;
   };
+  const logicalBoundary=(forward,extend)=>view=>{
+    if(view.composing||view.compositionStarted)return false;
+    const {state}=view, selection=state.selection.main;
+    // While a multiline rich block is revealed as source, Home/End must
+    // address its physical Markdown line rather than a stale widget/wrap
+    // visual boundary. Other paragraphs retain normal CM wrapping behavior.
+    if(!state.field(field).blocks.some(b=>!b.inline&&selection.head>=b.from&&selection.head<=b.to))return false;
+    const line=state.doc.lineAt(selection.head), head=forward?line.to:line.from;
+    view.dispatch({selection:EditorSelection.range(extend?selection.anchor:head,head),
+      scrollIntoView:true,userEvent:'select.keyboard'});
+    return true;
+  };
   return Prec.high(keymap.of([
+    {key:'Home',run:logicalBoundary(false,false),shift:logicalBoundary(false,true)},
+    {key:'End',run:logicalBoundary(true,false),shift:logicalBoundary(true,true)},
     {key:'ArrowDown',run:move(1,true,false),shift:move(1,true,true)},
     {key:'ArrowUp',run:move(-1,true,false),shift:move(-1,true,true)},
     {key:'ArrowRight',run:move(1,false,false),shift:move(1,false,true)},

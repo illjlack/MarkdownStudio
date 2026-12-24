@@ -17,6 +17,7 @@ import {
 } from '@codemirror/commands';
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { liveEditExtension, liveInvalidateAssets, liveMathGrammar } from './live-edit.js';
+import { tableCellInputPending, isTableCellEditing, finishTableCell, focusActiveTableCell, destroyTableCellManager } from './table-cell-edit.js';
 
 // Markdown is the canonical document. Loading another file resets the previous
 // history and never reports a programmatic replacement as a user edit.
@@ -406,6 +407,9 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     if (destroyed) throw new Error('Markdown editor has been destroyed');
   }
   const busyComposition = () => composing || view.composing || view.compositionStarted || pendingUserEdit;
+  // Staged cell input is committed at explicit lifecycle boundaries, never
+  // silently dropped when a document or its visual mode changes.
+  const settleInput = () => !busyComposition() && finishTableCell(view,{focus:false});
 
   return {
     getText() {
@@ -414,7 +418,11 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     },
     isInputPending() {
       requireAlive();
-      return busyComposition();
+      return busyComposition() || tableCellInputPending(view);
+    },
+    isTableCellEditing() {
+      requireAlive();
+      return isTableCellEditing(view);
     },
     getSelection() {
       requireAlive();
@@ -425,16 +433,16 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     // Keeping the actual EditorState preserves per-tab Undo/Redo, not just text.
     captureState() {
       requireAlive();
-      if (busyComposition()) return null;
+      if (!settleInput()) return null;
       const handle = Object.freeze({});
       snapshots.set(handle, { state: view.state, scroll: view.scrollSnapshot(), live: liveEnabled });
       return handle;
     },
     restoreState(handle) {
       requireAlive();
-      if (busyComposition() || !handle || typeof handle !== 'object') return false;
+      if (!handle || typeof handle !== 'object') return false;
       const snapshot = snapshots.get(handle);
-      if (!snapshot) return false;
+      if (!snapshot || !settleInput()) return false;
       // View choice is global, whereas selection and history belong to a tab.
       // Compartment reconfiguration changes no source/history.
       const effects=[liveInvalidateAssets.of(null)];
@@ -450,7 +458,7 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     },
     moveCursorToPoint(clientX,clientY) {
       requireAlive();
-      if (busyComposition() || !Number.isFinite(clientX)||!Number.isFinite(clientY))return false;
+      if (!Number.isFinite(clientX)||!Number.isFinite(clientY)||!settleInput())return false;
       const bounds=view.scrollDOM.getBoundingClientRect();
       if(clientX<bounds.left||clientX>bounds.right||clientY<bounds.top||clientY>bounds.bottom)return false;
       const pos=view.posAtCoords({x:clientX,y:clientY},false);
@@ -460,7 +468,7 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     },
     insertText(markdownText, {selectInserted = false} = {}) {
       requireAlive();
-      if (busyComposition()) return false;
+      if (!settleInput()) return false;
       const text = lf(markdownText);
       const {from,to} = view.state.selection.main;
       if (from === to && !text) return false;
@@ -470,6 +478,7 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     },
     setText(text, { preserveHistory = false } = {}) {
       requireAlive();
+      if (!settleInput()) return false;
       const next = lf(text);
       invalidatePending(next);
       if (!preserveHistory) {
@@ -493,7 +502,7 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
       requireAlive();
       const next = !!enabled;
       if (next === liveEnabled) return true;
-      if (busyComposition()) return false;
+      if (!settleInput()) return false;
       view.dispatch({ effects: liveMode.reconfigure(next ? liveExtensions : []) });
       liveEnabled = next;
       return true;
@@ -505,34 +514,36 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     refreshLiveEdit() {
       requireAlive();
       if (!liveEnabled) return true;
-      if (busyComposition()) return false;
+      if (!settleInput()) return false;
       view.dispatch({effects:liveInvalidateAssets.of(null)});
       return true;
     },
     focus() {
       requireAlive();
-      view.focus();
+      if (!focusActiveTableCell(view)) view.focus();
     },
     undo() {
       requireAlive();
-      if (view.composing || view.compositionStarted) return false;
+      if (!settleInput()) return false;
       const changed = undo(view);
       view.focus();
       return changed;
     },
     redo() {
       requireAlive();
-      if (view.composing || view.compositionStarted) return false;
+      if (!settleInput()) return false;
       const changed = redo(view);
       view.focus();
       return changed;
     },
     find() {
       requireAlive();
+      if (!settleInput()) return false;
       return openSearchPanel(view);
     },
     gotoLine(line) {
       requireAlive();
+      if (!settleInput()) return false;
       const number = Number.isFinite(Number(line)) ? Math.trunc(Number(line)) : 1;
       const position = view.state.doc.line(bound(number, 1, view.state.doc.lines)).from;
       view.dispatch({
@@ -543,6 +554,9 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     },
     insertMarkdown(kind) {
       requireAlive();
+      // Cell editing has its own raw Markdown field; do not format the
+      // unrelated underlying source caret while that input is active.
+      if (focusActiveTableCell(view) || !settleInput()) return false;
       const changed = formatMarkdown(view, kind);
       if (changed) view.focus();
       return changed;
@@ -551,6 +565,7 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
       if (destroyed) return;
       destroyed = true;
       clearTimer();
+      destroyTableCellManager(view);
       view.destroy();
     },
   };

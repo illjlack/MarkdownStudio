@@ -243,7 +243,7 @@ async function main(){
 
     // Enter table using the actual widget, edit a cell's source, leave and
     // rerender; Undo/Redo correct both canonical text and rendered result.
-    await rich('table').click();
+    await rich('table').locator('.cm-live-edit-block').click();
     assert.equal((await page.evaluate(()=>selections.at(-1))).line,lineOf('| A | B |'));
     assert.equal(await rawLine(lineOf('| A | B |')),'| A | B |');
     await goto(lineOf('| x | y |'));

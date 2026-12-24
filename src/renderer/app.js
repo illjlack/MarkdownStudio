@@ -550,7 +550,13 @@ function fileKind(file){
   if(['mp4','m4v','webm'].includes(ext))return 'video';
   return 'attachment';
 }
+function blockTableTool(){
+  if(!editor.isTableCellEditing?.())return false;
+  status('当前正在编辑单元格，请先按 Enter/Tab 提交或 Esc 退出，再使用格式或资源工具。',true);
+  return true;
+}
 async function insertAssets(kind,localFiles=null,{clipboard=false}={}){
+  if(blockTableTool())return;
   if(mode==='reading'){status('请切换到编辑模式后插入资源。',true);return}
   if(!captureActive())return;
   const initialTab=session, initialVersion=session.editVersion, initialSelection=editor.getSelection?.()||null;
@@ -684,8 +690,18 @@ async function action(name){
   if(fileActions.has(name))return fileTransaction(actions[name]);
   try{return await actions[name]()}catch(e){status(humanError(e),true)}
 }
+const isCellRestrictedTool=el=>!!el?.dataset.format||['insertImage','insertVideo','insertAttachment'].includes(el?.dataset.action);
+// Keep focus on the staged cell when a restricted toolbar tool is clicked.
+// Otherwise blur would commit first and the click would run at the unrelated
+// underlying CodeMirror caret. Save/export/tab/undo keep their normal paths.
+document.addEventListener('pointerdown',e=>{
+  if(e.button===0&&isCellRestrictedTool(e.target.closest('button'))&&blockTableTool()){
+    e.preventDefault();e.stopPropagation();
+  }
+},true);
 document.addEventListener('click',e=>{
   const el=e.target.closest('button');if(!el)return;
+  if(isCellRestrictedTool(el)&&blockTableTool()){e.preventDefault();return;}
   if(el.dataset.action)void action(el.dataset.action);
   if(el.dataset.mode)setMode(el.dataset.mode);
   if(el.dataset.sidebarMode)setSidebarMode(el.dataset.sidebarMode);
@@ -747,6 +763,12 @@ async function drainExternalOpen(){
     if(refused)status('有 '+refused+' 个文件未打开，请关闭部分标签后重试。',true);
   });
 }
+$('editor').addEventListener('mds-table-cell-settled',()=>{
+  if(externalWaitingForIME&&!editor.isInputPending?.()){
+    externalRetryCount=0;externalWaitingForIME=false;
+    if(externalReady&&!busy)void drainExternalOpen();
+  }
+});
 $('editor').addEventListener('compositionstart',()=>{
   // The source edit is committed by CodeMirror only after composition. Still
   // protect window-close during a not-yet-committed IME candidate.
@@ -772,17 +794,21 @@ $('editor').addEventListener('paste',e=>{
   if(!native?.importAssetBytes||mode==='reading'||busy||closeProbeLocked)return;
   const item=[...(e.clipboardData?.items||[])].find(x=>x.kind==='file'&&/^image\/(?:png|jpeg|webp|gif)$/i.test(x.type));
   const file=item?.getAsFile();
-  if(file){e.preventDefault();e.stopImmediatePropagation();void fileTransaction(()=>insertAssets('image',[file],{clipboard:true}))}
+  if(file){
+    e.preventDefault();e.stopImmediatePropagation();
+    if(!blockTableTool())void fileTransaction(()=>insertAssets('image',[file],{clipboard:true}));
+  }
 },true);
 $('editor').addEventListener('dragover',e=>{
   if(!native?.importAssetBytes||mode==='reading'||!(e.dataTransfer?.types||[]).includes('Files'))return;
-  e.preventDefault();e.stopImmediatePropagation();e.dataTransfer.dropEffect=busy?'none':'copy';
+  e.preventDefault();e.stopImmediatePropagation();e.dataTransfer.dropEffect=busy||editor.isTableCellEditing?.()?'none':'copy';
 },true);
 $('editor').addEventListener('drop',e=>{
   const files=Array.from(e.dataTransfer?.files||[]);
   if(!native?.importAssetBytes||mode==='reading'||!files.length)return;
   e.preventDefault();e.stopImmediatePropagation();
   if(busy||closeProbeLocked){status('当前正在处理其他文件，请稍后重试。',true);return}
+  if(blockTableTool())return;
   if(editor.moveCursorToPoint?.(e.clientX,e.clientY)===false){
     status('请先完成当前输入，再拖入文件。',true);return;
   }

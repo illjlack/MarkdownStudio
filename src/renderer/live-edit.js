@@ -1,6 +1,7 @@
 import { isolateHistory } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
-import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
+import { Decoration, EditorView, keymap, ViewPlugin, WidgetType } from '@codemirror/view';
+import { cancelDetachedTableCell } from './table-cell-edit.js';
 import { createRichBlockField, richBlockNavigation, richBlockCandidate, touchedLines, intersects, liveRefresh, liveInvalidateAssets } from './live-blocks.js';
 export { liveInvalidateAssets } from './live-blocks.js';
 
@@ -372,6 +373,25 @@ const liveTheme = EditorView.theme({
     background:'#fff',opacity:'0',cursor:'pointer'},
   '.cm-live-rich-block:hover .cm-live-edit-block, .cm-live-rich-block:focus-within .cm-live-edit-block': {opacity:'1'},
   '.cm-live-rich-block[data-kind=fenced-code] pre': {maxHeight:'min(65vh, 720px)',overflow:'auto'},
+  // The ordinary rich-block source button overlays its preview. A directly
+  // editable table needs every cell's pointer target, especially the last
+  // column on a narrow screen. Give its source button a separate quiet row.
+  '.cm-live-rich-block[data-table-editing=direct] .cm-live-edit-block': {
+    position:'static',display:'block',margin:'4px 0 0 auto',padding:'2px 6px',
+    opacity:'0.72',fontSize:'11px',background:'transparent',borderColor:'transparent',
+  },
+  '.cm-live-rich-block[data-table-editing=direct] th, .cm-live-rich-block[data-table-editing=direct] td': {cursor:'text'},
+  '.cm-live-rich-block[data-table-editing=direct] td:focus, .cm-live-rich-block[data-table-editing=direct] th:focus': {
+    outline:'1px solid #9ba9bf',outlineOffset:'-1px'},
+  '.cm-live-cell-active': {background:'#fafbfc',outline:'1px solid #9ba9bf',outlineOffset:'-1px'},
+  '.cm-live-cell-input': {
+    boxSizing:'border-box',width:'100%',minWidth:'3em',maxWidth:'100%',font:'inherit',color:'inherit',
+    border:'1px solid #b9c2cd',borderRadius:'3px',padding:'3px 4px',background:'#fff',outline:'none',
+  },
+  '.cm-live-cell-input:focus': {borderColor:'#8296af'},
+  '.cm-live-cell-error': {display:'block',color:'#a33d3d',fontSize:'12px',whiteSpace:'normal'},
+  '.cm-live-cell-error[hidden]': {display:'none'},
+
   '.cm-live-inline-rich': {display:'inline',whiteSpace:'normal',cursor:'text'},
   '.cm-live-inline-loading': {fontFamily:'monospace',background:'#f4f4f4',fontSize:'.9em'},
   '.cm-live-inline-rich .cm-live-rich-content, .cm-live-inline-rich .cm-live-rich-content p': {
@@ -394,5 +414,6 @@ const liveTheme = EditorView.theme({
 /** Mount via a Compartment. Removing it never alters source or history. */
 export function liveEditExtension(interaction={}) {
   const field=createRichBlockField(interaction);
-  return [liveTheme,field,richBlockNavigation(field),livePlugin,EditorView.editorAttributes.of({class:'cm-live-edit'})];
+  return [liveTheme,field,richBlockNavigation(field),keymap.of([{key:'Escape',run:cancelDetachedTableCell}]),
+    livePlugin,EditorView.editorAttributes.of({class:'cm-live-edit'})];
 }

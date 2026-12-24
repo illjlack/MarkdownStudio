@@ -1,0 +1,9 @@
+node_modules/
+dist/
+release/
+*.log
+*.user
+.DS_Store
+.env*
+!.env.example
+artifacts/

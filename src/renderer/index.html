@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Markdown Studio</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="brand-mark">M</span><div class="brand-text"><b>Markdown Studio</b><span>本地编辑 · 离线阅读</span></div></div>
+  <div class="file-tools" role="toolbar" aria-label="文件">
+    <button data-testid="new" data-action="new" title="新建 Ctrl+N">新建</button>
+    <button data-testid="open" data-action="open" title="打开 Ctrl+O">打开</button>
+    <button data-testid="save" data-action="save" title="保存 Ctrl+S">保存</button>
+    <button data-testid="save-as" data-action="saveAs" title="另存为 Ctrl+Shift+S">另存</button>
+  </div>
+  <div class="workspace-controls" role="toolbar" aria-label="工作区">
+    <div class="segmented">
+      <button data-testid="mode-editor" data-mode="editor" aria-pressed="false">源码</button>
+      <button data-testid="mode-split" data-mode="split" aria-pressed="true">双栏</button>
+      <button data-testid="mode-reading" data-mode="reading" aria-pressed="false">阅读</button>
+    </div>
+    <button data-testid="export-html" data-action="exportHtml">HTML</button>
+    <button data-testid="export-pdf" data-action="exportPdf">PDF</button>
+  </div>
+</header>
+<section class="docbar">
+  <div class="document-name"><span data-testid="file-name" id="file-name">未命名.md</span><span class="dirty-dot" id="dirty-dot" hidden aria-label="未保存"></span></div>
+  <div class="format-tools" id="format-tools" role="toolbar" aria-label="Markdown 编辑工具">
+    <button data-action="undo" title="撤销">↶</button><button data-action="redo" title="重做">↷</button>
+    <span class="separator"></span>
+    <button data-format="heading" title="标题">H</button><button data-format="bold" title="粗体"><b>B</b></button><button data-format="italic" title="斜体"><i>I</i></button>
+    <button data-format="list" title="列表">列表</button><button data-format="quote" title="引用">引用</button><button data-format="link" title="链接">链接</button>
+    <button data-format="code" title="代码">代码</button><button data-format="table" title="表格">表格</button><button data-format="mermaid" title="Mermaid">流程图</button><button data-format="math" title="公式">公式</button>
+    <span class="separator"></span><button data-action="find" title="查找">查找</button>
+  </div>
+  <button type="button" id="outline-toggle" title="切换目录">目录</button>
+</section>
+<main id="workspace" class="workspace mode-split" data-mode="split">
+  <aside class="outline-pane" id="outline-pane">
+    <header>目录</header><nav id="outline" data-testid="outline" aria-label="文档目录"></nav>
+  </aside>
+  <section id="editor-pane" class="editor-pane">
+    <div class="pane-label">MARKDOWN <span>源文档</span></div>
+    <div id="editor" data-testid="editor" class="editor"></div>
+  </section>
+  <div id="splitter" class="splitter" role="separator" aria-orientation="vertical" aria-label="调整编辑和预览宽度" tabindex="0"></div>
+  <section id="preview-pane" class="preview-pane">
+    <div class="pane-label preview-label">PREVIEW <span>实时阅读</span></div>
+    <div id="preview-scroll" class="preview-scroll"><article id="preview" class="reading-content" data-testid="preview"></article></div>
+  </section>
+</main>
+<footer class="statusbar">
+  <div><span id="status" data-testid="status" aria-live="polite">就绪</span></div>
+  <div class="status-right"><span id="position">Ln 1, Col 1</span><span id="word-count">0 字符</span><span id="encoding">UTF-8 · LF</span><span>离线</span></div>
+</footer>
+<script src="css-data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

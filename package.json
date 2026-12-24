@@ -1,0 +1,42 @@
+{
+  "name": "markdown-studio",
+  "version": "0.1.0",
+  "description": "Offline Windows-first Markdown editor with a clean reading renderer",
+  "private": true,
+  "main": "src/main.cjs",
+  "scripts": {
+    "build": "node scripts/build.cjs",
+    "start": "npm run build && electron .",
+    "test": "node tests/smoke.cjs",
+    "package": "npm run build && node scripts/package.cjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "6.20.4",
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/lang-markdown": "6.5.3",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/lint": "6.9.8",
+    "@codemirror/search": "6.7.3",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.4",
+    "dompurify": "3.5.2",
+    "highlight.js": "11.13.0",
+    "katex": "0.19.1",
+    "markdown-it": "15.2.1",
+    "markdown-it-footnote": "4.1.0",
+    "markdown-it-task-lists": "2.1.1",
+    "mermaid": "11.17.2"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.8.2",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.1"
+  },
+  "overrides": {
+    "katex": "$katex"
+  }
+}

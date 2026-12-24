@@ -134,12 +134,14 @@ async function main(){
     assert.equal(await setLive(true),true);
     await goto(3);
     assert.equal(await rawLine(1),'标题 加粗');
-    assert.equal(await rawLine(3),'正文 *斜体* 与 `code`，公式 $x^2$。');
-    assert.equal(await rawLine(4),'多行内容包含 **粗体**。');
+    assert(!(await rawLine(3)).includes('*斜体*'));
+    assert(!(await rawLine(3)).includes('`code`'));
+    assert.equal(await rich('math-inline').count(),1);
+    assert.equal(await rawLine(4),'多行内容包含 粗体。');
     const headingSize=await page.locator('.cm-live-heading').first().evaluate(e=>getComputedStyle(e).fontSize);
     assert(Number.parseFloat(headingSize)>24);
     await goto(1);
-    assert.equal(await rawLine(1),'# 标题 **加粗** ##');
+    assert.equal(await rawLine(1),'# 标题 加粗');
     assert.equal(await page.locator('.cm-live-heading').first().evaluate(e=>getComputedStyle(e).fontSize),headingSize);
     assert.equal(await getText(),fixture);
     assert.deepEqual(await edits(),[]);
@@ -193,10 +195,10 @@ async function main(){
     // Native caret and cross-paragraph reveal for inline formats, links,
     // quotes, lists, and task checkboxes.
     await goto(lineOf('文字链接'));
-    assert.equal(await rawLine(lineOf('文字链接')),'[文字链接](https://example.invalid) 和 ~~删除线~~。');
+    assert.equal(await rawLine(lineOf('文字链接')),'[文字链接](https://example.invalid) 和 删除线。');
     await goto(lineOf('引用'));
-    assert.equal(await rawLine(lineOf('引用')),'> 引用 **加粗**');
-    assert.equal(await rawLine(lineOf('后续内容')),'> 后续内容');
+    assert.equal(await rawLine(lineOf('引用')),'> 引用 加粗');
+    assert.equal(await rawLine(lineOf('后续内容')),'后续内容');
     await goto(1);
     assert.equal(await rawLine(lineOf('文字链接')),'文字链接 和 删除线。');
     assert.equal(await rawLine(lineOf('引用')),'引用 加粗');
@@ -300,10 +302,10 @@ async function main(){
     assert.equal(await getText(),fixture);
     await goto(1);
 
-    // The inline formula widget activates its paragraph, not a contenteditable
+    // The inline formula widget activates only its source span, not a contenteditable
     // HTML surface. A full-document selection/copy uses only original text.
     await rich('math-inline').click();
-    assert.equal(await rawLine(3),'正文 *斜体* 与 `code`，公式 $x^2$。');
+    assert.equal(await rawLine(3),'正文 斜体 与 code，公式 $x^2$。');
     await page.keyboard.press('Control+a');
     assert.equal(await rawLine(1),'# 标题 **加粗** ##');
     assert.equal(await rich('table').count(),0);
@@ -385,7 +387,7 @@ async function main(){
     const search=page.locator('.cm-search input[name=search]');
     await search.fill('**');
     await page.locator('.cm-search button[name=next]').click();
-    assert.equal(await rawLine(1),'# 标题 **加粗** ##');
+    assert.equal(await rawLine(1),'标题 **加粗**');
     await page.keyboard.press('Escape');
     assert.equal(await getText(),fixture);
     assert.deepEqual(await edits(),[]);

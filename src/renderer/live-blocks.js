@@ -3,6 +3,8 @@ import { syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, keymap, WidgetType } from '@codemirror/view';
 import { renderReadonlyBlock, disposeRenderedContent } from './preview.js';
 import { installTableCells, detachTableCells, finishTableCell } from './table-cell-edit.js';
+import { inlineActivation } from './live-syntax.js';
+import { ActiveDiagramPreview } from './active-diagram-preview.js';
 
 // The editor's Markdown text remains authoritative. Rich inactive blocks are
 // disposable decorations, not HTML-backed editable surfaces. A standalone
@@ -255,9 +257,9 @@ class RichBlock extends WidgetType {
 
 function collect(state) {
   const blocks=[];
-  // Inline widgets use the enclosing block as their activation scope; a
-  // caret anywhere in the paragraph reveals all source delimiters.
-  function inlineNodes(parent,scope) {
+  // Independent inline source units; ordinary caret motion must never
+  // collapse unrelated math/media in the same enclosing paragraph.
+  function inlineNodes(parent) {
     for(let node=parent.firstChild;node;node=node.nextSibling) {
       if(node.name==='InlineMath'||node.name==='Image'||node.name==='Link'){
         let kind;
@@ -269,19 +271,19 @@ function collect(state) {
         }
         const source=state.doc.sliceString(node.from,node.to);
         if(kind&&!source.includes('\n')&&source.length<=MAX_BLOCK_CHARS)blocks.push({
-          from:node.from,to:node.to,scope,source,kind,lines:1,inline:true,
+          from:node.from,to:node.to,name:node.name,source,kind,lines:1,inline:true,
         });
         continue; // Never overlap a rich inline widget with its children.
       }
       if(['FencedCode','CodeBlock','InlineCode','Table','LinkReference','HTMLBlock','InlineHTML'].includes(node.name))continue;
-      inlineNodes(node,scope);
+      inlineNodes(node);
     }
   }
   for(let node=syntaxTree(state).topNode.firstChild;node;node=node.nextSibling){
     const candidate=richBlockCandidate(node,state);
     if(candidate)blocks.push(candidate);
     else if(['Paragraph','BulletList','OrderedList','Blockquote'].includes(node.name)||/^ATXHeading/.test(node.name)){
-      inlineNodes(node,{from:node.from,to:node.to});
+      inlineNodes(node);
     }
   }
   return blocks;
@@ -290,9 +292,21 @@ function collect(state) {
 export function createRichBlockField(interaction) {
   function compile(state, blocks, epoch) {
     const active = touchedLines(state);
+    const revealInline = inlineActivation(state,syntaxTree(state));
     const ranges = [];
     for (const block of blocks) {
-      if(intersects(block.scope||block,active))continue;
+      if(block.inline ? revealInline(block,true) : intersects(block,active)){
+        const selected=state.selection.main;
+        // While editing one closed Mermaid unit, append a zero-length
+        // preview *after* its last source line. This is not a replacement:
+        // the complete fence remains native editable Markdown. Selections
+        // spanning other blocks keep only source, never many preview panes.
+        if(block.kind==='mermaid'&&selected.from>=block.from&&selected.to<=block.to){
+          ranges.push(Decoration.widget({widget:new ActiveDiagramPreview(block,interaction,epoch),
+            block:true,side:1}).range(block.to));
+        }
+        continue;
+      }
       ranges.push(Decoration.replace({
         widget:new RichBlock(block,interaction,epoch),block:!block.inline,
         // Both block boundary positions must stay outside the widget.

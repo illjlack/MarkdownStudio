@@ -2,11 +2,13 @@ import { isolateHistory } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, keymap, ViewPlugin, WidgetType } from '@codemirror/view';
 import { cancelDetachedTableCell } from './table-cell-edit.js';
+import { inlineActivation, sourceTouched } from './live-syntax.js';
 import { createRichBlockField, richBlockNavigation, richBlockCandidate, touchedLines, intersects, liveRefresh, liveInvalidateAssets } from './live-blocks.js';
 export { liveInvalidateAssets } from './live-blocks.js';
 
 // Reversible live editing: EditorState.doc is the only source. Decorations
-// give inactive syntax a reading appearance; touched blocks reveal source.
+// give inactive syntax a reading appearance; active inline owners reveal
+// their own source, and complete complex blocks reveal their native editor.
 export const liveMathGrammar = {
   defineNodes:['InlineMath'],
   parseInline:[{
@@ -29,7 +31,9 @@ export const liveMathGrammar = {
     },
   }],
 };
-const hide = Decoration.replace({});
+const hide = Decoration.replace({inclusive:false});
+const rawMarker = Decoration.mark({class:'cm-live-source-marker'});
+const rawMath = Decoration.mark({class:'cm-live-inline-math-source'});
 const styled = {
   strong: Decoration.mark({ class: 'cm-live-strong' }),
   emphasis: Decoration.mark({ class: 'cm-live-emphasis' }),
@@ -67,7 +71,7 @@ function addHidden(ranges, from, to) {
   if (from < to) ranges.push(hide.range(from, to));
 }
 
-function addInline(ranges, node, state, type, markName) {
+function addInline(ranges, node, state, type, markName, reveal) {
   const kids = children(node);
   const first = kids[0], last = kids[kids.length - 1];
   // Trust only delimiters recognized by the actual Markdown grammar. Unknown
@@ -80,12 +84,17 @@ function addInline(ranges, node, state, type, markName) {
     // value for complicated cases (including multiline code spans).
     if (body.includes('\n') || /^\s|\s$/.test(body)) return;
   }
-  addHidden(ranges, first.from, first.to);
+  if (reveal) {
+    ranges.push(rawMarker.range(first.from,first.to),rawMarker.range(last.from,last.to));
+  } else {
+    addHidden(ranges, first.from, first.to);
+    addHidden(ranges, last.from, last.to);
+  }
+  // Preserve semantic appearance and geometry even with the caret inside.
   ranges.push(styled[type].range(first.to, last.from));
-  addHidden(ranges, last.from, last.to);
 }
 
-function addHeading(ranges, node, state, level, reveal) {
+function addHeading(ranges, node, state, level) {
   if (state.doc.lineAt(node.from).number !== state.doc.lineAt(node.to).number) return;
   const kids = children(node);
   const head = kids[0];
@@ -105,11 +114,16 @@ function addHeading(ranges, node, state, level, reveal) {
   }
   if (contentFrom >= contentTo) return;
   ranges.push(headings[level - 1].range(state.doc.lineAt(node.from).from));
-  // Keep the heading's line height unchanged as it receives the caret;
-  // reveal all raw delimiters, but avoid a vertical reflow on clicking it.
-  if (reveal) return;
-  addHidden(ranges, head.from, contentFrom);
-  if (contentTo < node.to) addHidden(ranges, contentTo, node.to);
+  // Prefix/suffix activate independently; editing a heading's text neither
+  // reveals unrelated inline tokens nor changes its heading size.
+  const prefix={from:head.from,to:contentFrom};
+  const suffix={from:contentTo,to:node.to};
+  if(sourceTouched(prefix,state.selection))ranges.push(rawMarker.range(prefix.from,prefix.to));
+  else addHidden(ranges,prefix.from,prefix.to);
+  if(suffix.from<suffix.to){
+    if(sourceTouched(suffix,state.selection))ranges.push(rawMarker.range(suffix.from,suffix.to));
+    else addHidden(ranges,suffix.from,suffix.to);
+  }
 }
 
 class TaskBox extends WidgetType {
@@ -147,10 +161,11 @@ function addListMarker(ranges,node,state) {
   const isBullet=/^[-+*]$/.test(markerText);
   const task=kids[1]?.name==='Task'?kids[1].firstChild:null;
   if(task?.name==='TaskMarker' && /^\[[ xX]\]$/.test(state.doc.sliceString(task.from,task.to))) {
+    if(sourceTouched({from:marker.from,to:task.to},state.selection))return true;
     if(isBullet)addHidden(ranges,marker.from,task.from);
     else ranges.push(orderedMark.range(marker.from,marker.to));
     ranges.push(Decoration.replace({widget:new TaskBox(task.from,state.doc.sliceString(task.from,task.to))}).range(task.from,task.to));
-  } else ranges.push((isBullet?bullet:orderedMark).range(marker.from,marker.to));
+  } else if(!sourceTouched(marker,state.selection))ranges.push((isBullet?bullet:orderedMark).range(marker.from,marker.to));
   return true;
 }
 
@@ -168,10 +183,11 @@ function addQuoteMark(ranges,node,state) {
   let to=node.to;
   const next=state.doc.sliceString(to,Math.min(to+1,state.doc.length));
   if(/[ \t]/.test(next))to++;
-  addHidden(ranges,node.from,to);
+  if(sourceTouched({from:node.from,to},state.selection))ranges.push(rawMarker.range(node.from,to));
+  else addHidden(ranges,node.from,to);
 }
 
-function addLink(ranges,node,state) {
+function addLink(ranges,node,state,reveal) {
   const kids=children(node), marks=kids.filter(c=>c.name==='LinkMark');
   const first=marks[0], close=marks[1], last=marks.at(-1);
   const url=kids.find(c=>c.name==='URL');
@@ -181,9 +197,9 @@ function addLink(ranges,node,state) {
      state.doc.sliceString(close.from,close.to)!==']'||
      state.doc.sliceString(last.from,last.to)!==')'||
      first.from!==node.from||last.to!==node.to||first.to>=close.from)return false;
-  addHidden(ranges,first.from,first.to);
+  if(reveal)ranges.push(rawMarker.range(first.from,first.to),rawMarker.range(close.from,node.to));
+  else {addHidden(ranges,first.from,first.to);addHidden(ranges,close.from,node.to);}
   ranges.push(styled.link.range(first.to,close.from));
-  addHidden(ranges,close.from,node.to);
   return true;
 }
 
@@ -206,6 +222,7 @@ export function liveEditDecorations(view) {
   const { state } = view;
   const tree = syntaxTree(state);
   const active = touchedLines(state);
+  const revealInline = inlineActivation(state,tree);
   const output = [];
   const seen = new Set();
   // The parser can be partial for very large documents. Unknown/unparsed
@@ -229,37 +246,39 @@ export function liveEditDecorations(view) {
           return false;
         }
         if (['HTMLBlock','CommentBlock','ProcessingInstructionBlock',
-             'LinkReference','Image','InlineMath','Autolink','InlineHTML','Entity'].includes(name)) return false;
+             'LinkReference','Image','Autolink','InlineHTML','Entity'].includes(name)) return false;
+        if(name==='InlineMath'){
+          if(revealInline(node)&&once())output.push(rawMath.range(node.from,node.to));
+          return false;
+        }
         if (name==='Blockquote') {
           // Quotes containing another quote retain literal prefixes; simple
           // quotes can safely conceal each recognized QuoteMark.
-          if (intersects(node,active)||children(node).some(child=>child.name==='Blockquote'))return false;
+          if (children(node).some(child=>child.name==='Blockquote'))return false;
           addQuoteLines(output,seen,node,view,viewport);
         } else if(name==='QuoteMark'){
           if(once())addQuoteMark(output,node,state);
           return false;
         }
-        // Reveal the entire touched paragraph, heading or list item, not only
-        // the selected inline token. A range crossing blocks reveals them all.
-        if ((name==='Paragraph'||name==='ListItem') && intersects(node,active))return false;
+        // Standalone rich blocks use the separate whole-block source editor.
+        // Ordinary paragraphs, headings and lists always descend into inline
+        // syntax; the active caret never exposes an unrelated sibling token.
         if(name==='Paragraph'&&richBlockCandidate(node,state))return false;
         const heading = /^ATXHeading([1-6])$/.exec(name);
         if (heading) {
-          const reveal = intersects(node, active);
-          if (once()) addHeading(output, node, state, Number(heading[1]), reveal);
-          if (reveal) return false;
+          if (once()) addHeading(output, node, state, Number(heading[1]));
         } else if (name === 'ListItem') {
           if(once())addListMarker(output,node,state);
         } else if (name === 'StrongEmphasis') {
-          if (once()) addInline(output, node, state, 'strong', 'EmphasisMark');
+          if (once()) addInline(output, node, state, 'strong', 'EmphasisMark',revealInline(node));
         } else if (name === 'Emphasis') {
-          if (once()) addInline(output, node, state, 'emphasis', 'EmphasisMark');
+          if (once()) addInline(output, node, state, 'emphasis', 'EmphasisMark',revealInline(node));
         } else if (name==='Strikethrough') {
-          if(once())addInline(output,node,state,'strike','StrikethroughMark');
+          if(once())addInline(output,node,state,'strike','StrikethroughMark',revealInline(node));
         } else if (name==='Link') {
-          if(once()&&!addLink(output,node,state))return false;
+          if(once()&&!addLink(output,node,state,revealInline(node)))return false;
         } else if (name === 'InlineCode') {
-          if (once()) addInline(output, node, state, 'code', 'CodeMark');
+          if (once()) addInline(output, node, state, 'code', 'CodeMark',revealInline(node));
           return false;
         }
         return true;
@@ -278,7 +297,7 @@ const livePlugin = ViewPlugin.fromClass(class {
   }
   update(update) {
     // During native IME composition, keep existing DOM ranges mapped over
-    // the source edits. The active block was already raw before composition.
+    // the source edits. The active syntax was already raw before composition.
     // Rebuild only after composition ends; never move/recreate the caret.
     if (this.composing || update.view.compositionStarted || update.view.composing) {
       if (update.docChanged) this.decorations = this.decorations.map(update.changes);
@@ -344,7 +363,11 @@ const liveTheme = EditorView.theme({
   },
   '.cm-line': { paddingLeft: '2px', paddingRight: '2px' },
   '.cm-gutters': { display: 'none' },
-  '.cm-activeLine': { backgroundColor: '#f8f8f8', borderRadius: '4px' },
+  // Live mode has a clean reading canvas, even on the active line. Source
+  // mode retains the conventional active-line highlight.
+  '.cm-line.cm-activeLine': { backgroundColor: 'transparent' },
+  '.cm-live-source-marker': { color: '#858585', fontWeight: '400', fontStyle:'normal', textDecoration:'none' },
+  '.cm-live-inline-math-source': { color:'#454545', fontFamily:'"Cascadia Code", Consolas, monospace',fontSize:'.95em' },
   '.cm-live-heading': { fontWeight: '700', color: '#212121', lineHeight: '1.35' },
   '.cm-live-heading span': { textDecoration: 'none' },
   '.cm-live-h1': { fontSize: '26px' },

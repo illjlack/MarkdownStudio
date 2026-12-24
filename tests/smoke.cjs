@@ -104,7 +104,14 @@ async function action(id, {allowDisabled=false}={}) {
 async function openDoc(file, needle) {
   await setDialog({openPath:file});
   await action('open');
-  await page.waitForFunction(name=>document.querySelector('[data-testid=file-name]')?.textContent===name,path.basename(file),{timeout:15000});
+  try {
+    await page.waitForFunction(name=>document.querySelector('[data-testid=file-name]')?.textContent===name,path.basename(file),{timeout:15000});
+  } catch (err) {
+    const state=await page.evaluate(()=>({name:document.querySelector('#file-name')?.textContent,status:document.querySelector('#status')?.textContent,title:document.title}));
+    const dialogs=await app.evaluate(()=>({openCalls:globalThis.__markdownQA.openCalls,dialogMessages:globalThis.__markdownQA.dialogMessages}));
+    await screenshot('open-failure.png');
+    throw Error(err.message+' open='+JSON.stringify({state,dialogs,expected:path.basename(file)}));
+  }
   await waitForText(needle);
   currentDoc=file;
 }
@@ -150,14 +157,28 @@ async function secureDom() {
     };
   });
 }
-function verifyHtml(html) {
+async function verifyHtml(html) {
   assert.match(html, /<table\b/i, 'table included');
   assert.match(html, /<svg\b/i, 'diagram embedded');
   assert.match(html, /TAIL-VALID-2026/, 'error diagram did not drop trailing content');
   assert.match(html, /data:image\/png;base64,/i, 'local image embedded');
   assert.doesNotMatch(html, /<script\b/i, 'script tag cannot appear');
   assert.doesNotMatch(html, /<(?:iframe|object|embed)\b/i, 'embedded active content removed');
-  assert.doesNotMatch(html, /\s+on(?:error|load|click|mouseover)\s*=/i, 'event attributes removed');
+  // Raw HTML is intentionally escaped and displayed verbatim. Regex against the
+  // entire document falsely finds onerror= within safe literal text. Check actual DOM attributes.
+  const active=await page.evaluate(source=>{
+    const parsed=new DOMParser().parseFromString(source,'text/html');
+    const found=[];
+    for(const node of parsed.querySelectorAll('*')){
+      if(['script','iframe','object','embed'].includes(node.localName.toLowerCase()))found.push(node.localName);
+      for(const attr of node.attributes){
+        if(/^on/i.test(attr.name))found.push(node.localName+'@'+attr.name);
+        if(['href','xlink:href','src','srcdoc'].includes(attr.name.toLowerCase())&&/^(javascript|vbscript|file):/i.test(attr.value.trim()))found.push(node.localName+'@'+attr.name+' unsafe URI');
+      }
+    }
+    return found;
+  },html);
+  assert.deepEqual(active,[],'actual executable element/attribute or unsafe URI');
   assert.doesNotMatch(html, /<(?:img|image|source|link)\b[^>]*(?:src|href)\s*=\s*["']\s*https?:/i, 'no remote resource dependency');
 }
 async function clipboardProbe() {
@@ -214,7 +235,8 @@ async function main(){
     page.on('request',r=>requestUrls.push(r.url()));
     page.on('pageerror',e=>pageErrors.push(e.message));
     page.on('console',msg=>{if(msg.type()==='error')consoleErrors.push(msg.text());});
-    await page.waitForFunction(()=>!!window.markdownNative,{},{timeout:20000});
+    // Preload bridge precedes renderer script; don't click visible HTML before the app binds events.
+    await page.waitForFunction(()=>!!window.markdownNative&&!!document.querySelector('.cm-content[contenteditable=true]')&&document.querySelector('.reading-content h1')?.textContent,{},{timeout:30000});
     const profile=await app.evaluate(({app})=>app.getPath('userData'));
     assert.equal(path.resolve(profile).toLowerCase(),path.resolve(sandbox.profileDir).toLowerCase(),'isolated userData required');
     return {profile};
@@ -362,13 +384,16 @@ async function main(){
     return measures;
   });
   const marker='QA 中文编辑完整性-2026';
-  const appended='\n\n## '+marker+'\n\nEnglish and 中文。';
+  // A single keyboard.insertText with leading newlines is browser-dependent.
+  // Enter and a separate single-line insertion exercise the actual editor without ambiguous paste normalization.
+  const appended='\n## '+marker;
   await step('Chinese text input, editor undo and redo keep preview in sync',async()=>{
     await action('mode-split');
     const cm=await editor();
     await cm.click();
     await page.keyboard.press('Control+End');
-    await page.keyboard.insertText(appended);
+    await page.keyboard.press('Enter');
+    await page.keyboard.insertText('## '+marker);
     expectedText=sandbox.source+appended;
     await waitForText(marker);
     await page.keyboard.press('Control+z');
@@ -376,12 +401,24 @@ async function main(){
     await page.keyboard.press('Control+y');
     try{await waitForText(marker,3000);}
     catch(_){await page.keyboard.press('Control+Shift+z');await waitForText(marker);}
+    await page.waitForFunction(()=>!document.querySelector('.reading-content .diagram-placeholder'),{},{timeout:15000});
     await screenshot('03-edited-split.png');
+    const diagrams=await page.locator('.reading-content .diagram-error').allTextContents();
+    assert.equal(diagrams.length,1,'only the intentionally invalid chart may fail: '+JSON.stringify(diagrams));
   });
   await step('UI save and save-as preserve BOM+CRLF, original Markdown syntax and Unicode',async()=>{
     await action('save');
     const expected=markdownBytes(expectedText,{bom:true,eol:'\r\n'});
-    await waitFile(sandbox.file,b=>b.equals(expected),12000);
+    try {
+      await waitFile(sandbox.file,b=>b.equals(expected),12000);
+    } catch (error) {
+      const actual=fs.readFileSync(sandbox.file);
+      const a=actual.toString('utf8'), b=expected.toString('utf8');
+      let i=0; while(i<a.length&&i<b.length&&a[i]===b[i])i++;
+      fs.writeFileSync(path.join(sandbox.outputDir,'save-actual.md'),actual);
+      fs.writeFileSync(path.join(sandbox.outputDir,'save-expected.md'),expected);
+      throw new Error(error.message+'; first character diff '+i+' actual='+JSON.stringify(a.slice(Math.max(0,i-40),i+60))+' expected='+JSON.stringify(b.slice(Math.max(0,i-40),i+60))+'; status='+await page.locator('#status').textContent());
+    }
     const renamed=path.join(sandbox.outputDir,'另存为 QA.md');
     await setDialog({savePath:renamed});
     await action('save-as');
@@ -398,7 +435,7 @@ async function main(){
     await setDialog({savePath:p});
     await action('export-html');
     const buf=await waitFile(p,b=>b.length>1000,30000);
-    verifyHtml(buf.toString('utf8'));
+    await verifyHtml(buf.toString('utf8'));
     return {bytes:buf.length,filename:path.basename(p)};
   });
   await step('export PDF using real app entry point',async()=>{

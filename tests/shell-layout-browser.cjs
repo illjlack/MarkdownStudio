@@ -25,11 +25,17 @@ const first=file('技术方案-合成.md',source),second=file('第二份-合成.
 const results=[],errors=[],remote=[];
 let preferred=null;
 function bootstrap(config) {
-  const q=window.__shellQA={...config,chosen:config.first,states:[],saves:[],menu:null,discard:false,exports:[],drafts:{}};
+  const q=window.__shellQA={...config,chosen:config.first,states:[],saves:[],menu:null,discard:false,exports:[],drafts:{},treeCalls:[]};
   window.markdownNative={
     setOpenTabs:s=>q.states.push(s),recoverDrafts:async()=>[],saveDraft:async d=>{q.drafts[d.tabId]=d;return true},
     clearDraft:async id=>{delete q.drafts[id];return true},confirmDiscard:async()=>q.discard,
     openFile:async()=>q.chosen,openRecent:async()=>q.second,listRecent:async()=>[q.second],
+    openFolder:async()=>({rootPath:'/qa',rootName:'QA',children:[
+      ...[q.first,q.second].map(doc=>({type:'file',name:doc.name,path:doc.path})),
+      {type:'file',name:'temporary-unavailable.md',path:'/qa/temporary-unavailable.md'}
+    ]}),
+    openFolderFile:async args=>{q.treeCalls.push(args.path);return [q.first,q.second].find(doc=>doc.path===args.path)||null},
+
     saveFile:async d=>{q.saves.push(d);return {...q.chosen,...d,name:d.path.split('/').at(-1),mtimeMs:d.mtimeMs+1}},
     saveAs:async d=>{q.saves.push(d);return {...q.chosen,...d,path:'/qa/save-as.md',name:'save-as.md',mtimeMs:101}},
     onMenuAction:fn=>q.menu=fn,readAsset:async()=>null,resolveAsset:async()=>null,
@@ -99,7 +105,11 @@ async function geometry(p){
     });
     await step('real disclosure keyboard focus, tab into actual command, Escape and click-away',async()=>{
       const toggle=p.getByTestId('file-menu-toggle');
-      await toggle.focus();await p.keyboard.press('Enter');assert.ok(await p.getByTestId('new').isVisible());
+      await toggle.focus();await p.keyboard.press('Shift+Tab');await p.keyboard.press('Tab');
+      assert.equal(await p.evaluate(()=>document.activeElement.dataset.testid),'file-menu-toggle');
+      const focusPaint=await toggle.evaluate(e=>{const s=getComputedStyle(e);return [s.outlineStyle,s.outlineOffset,s.outlineColor]});
+      assert.deepEqual(focusPaint,['solid','-2px','rgb(82, 111, 141)']);
+      await p.keyboard.press('Enter');assert.ok(await p.getByTestId('new').isVisible());
       await p.keyboard.press('Tab');assert.equal(await p.evaluate(()=>document.activeElement.dataset.testid),'new');
       await p.keyboard.press('Escape');assert.ok(await p.getByTestId('new').isHidden());
       assert.equal(await p.evaluate(()=>document.activeElement.dataset.testid),'file-menu-toggle');
@@ -180,6 +190,41 @@ async function geometry(p){
       assert.equal(await p.getByRole('tab').count(),2);
       assert.ok(await p.getByTestId('new').isHidden());
       return {recent:true};
+    });
+    await step('mobile file drawer closes on successful existing/current tab selection; failed opens preserve focus and drawer',async()=>{
+      await p.setViewportSize({width:390,height:850});
+      await clickControl(p,'mode-reading');
+      await p.getByTestId('sidebar-toggle').click();
+      await clickControl(p,'sidebar-files');
+      const refresh=p.getByTestId('folder-refresh');
+      assert.ok(await refresh.isDisabled());
+      await refresh.hover();
+      assert.equal(await refresh.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+      await clickControl(p,'open-folder');
+      await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
+      const toggle=p.getByTestId('sidebar-toggle');
+      const row=doc=>p.locator('[data-tree-file="'+doc.path+'"]');
+      assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+      await row(first).click();await active(p,first.name);
+      await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
+      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+      assert.equal(await p.evaluate(()=>document.activeElement.id),'outline-toggle');
+      assert.equal(await p.getByRole('tab').count(),2);
+      await toggle.click();assert.equal(await row(first).getAttribute('aria-current'),'true');
+      await row(first).click();await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
+      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+      await toggle.click();
+      await p.locator('[data-tree-file="/qa/temporary-unavailable.md"]').click();
+      await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
+      assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+      assert.equal(await p.getByTestId('status').getAttribute('data-error'),'true');
+      assert.deepEqual(await p.evaluate(()=>window.__shellQA.treeCalls),['/qa/temporary-unavailable.md']);
+      await row(second).focus();await p.keyboard.press('Escape');
+      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+      assert.equal(await p.evaluate(()=>document.activeElement.id),'outline-toggle');
+      await toggle.click();await p.locator('#sidebar-shade').click({position:{x:375,y:300}});
+      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+      return {existingAndCurrent:true,failedKept:true,noDuplicateRead:true,focusRestored:true};
     });
     if(process.env.MDS_BASELINE_DIST){
       const base=await mount(browser,process.env.MDS_BASELINE_DIST,{prefs:false});

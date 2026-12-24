@@ -107,6 +107,8 @@ function startHost(profile,singleton,{entry=ENTRY,version=VERSION,argv=['Markdow
 test('actual current main: same-version stays silent, focuses existing window and forwards a valid Open-with; visible version survives title/state update',async t=>{
   const f=await fixture(t),lock={};
   const primary=startHost(f.profile,lock);await until(()=>primary.windows.length===1&&primary.handlers.size);
+  const expectedIcon=path.resolve(__dirname,'../assets',process.platform==='win32'?'app.ico':'app.png');
+  assert.equal(primary.windows[0].options.icon,expectedIcon);
   assert.match(primary.windows[0].title,new RegExp(VERSION.replaceAll('.','\\.')));
   let prevented=false;primary.windows[0].emit('page-title-updated',{preventDefault(){prevented=true}});
   assert.equal(prevented,true);
@@ -138,7 +140,7 @@ test('actual current main: same-version stays silent, focuses existing window an
   primary.app.quit();
 });
 
-for(const [version,env] of [['0.4.0','MDS_LEGACY_04_MAIN'],['0.5.0','MDS_LEGACY_05_MAIN'],['unknown','']]){
+for(const [version,env] of [['0.4.0','MDS_LEGACY_04_MAIN'],['0.5.0','MDS_LEGACY_05_MAIN'],['0.5.1','MDS_LEGACY_051_MAIN'],['unknown','']]){
   test('legacy '+version+' or unknown owner: no silent launch, stale marker never hides notice, owner and draft unchanged',async t=>{
     const f=await fixture(t),lock={};
     const stale=JSON.stringify(createChallenge(VERSION));
@@ -168,7 +170,7 @@ for(const [version,env] of [['0.4.0','MDS_LEGACY_04_MAIN'],['0.5.0','MDS_LEGACY_
 
 test('recognized different new version is never acknowledged or forwarded; dialog fallback still warns',async t=>{
   const f=await fixture(t),lock={};
-  const other=startHost(f.profile,lock,{version:'0.5.2'});
+  const other=startHost(f.profile,lock,{version:'9.9.9'});
   await until(()=>other.windows.length===1);
   const incoming=startHost(f.profile,lock,{argv:['MarkdownStudio.exe','--open-with','C:\\qa\\unintended.md'],throwDialog:true});
   await until(()=>incoming.quitCalls===1);

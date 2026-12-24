@@ -148,8 +148,7 @@ function makeOutline(items){
     b.onclick=()=>{
       if(mode!=='editor'&&mode!=='live'){const h=preview.querySelector('#'+CSS.escape(item.id));h?.scrollIntoView({block:'start',behavior:'smooth'})}
       if(mode!=='reading'&&item.line)editor.gotoLine(item.line);
-      if(mobileViewport.matches)workspace.classList.remove('sidebar-mobile-open');
-      updateSidebarButton();
+      hideMobileSidebar();
     };outline.append(b);
   }
 }
@@ -301,7 +300,7 @@ async function confirmDiscard(tab){
 function acceptedTab(info,{replace=false}={}){
   if(!info)return null;
   const existing=replace?null:destinationMatches(tabs,info.path);
-  if(existing){activate(existing);return existing}
+  if(existing){return activate(existing)?existing:null}
   if(tabs.length>=MAX_TABS&&!replace&&!isWelcome(session)){status('已打开 24 个标签，请先关闭一个。',true);return null}
   // Only the initial, unedited welcome document can be silently replaced.
   const replacing=replace||isWelcome(session);
@@ -454,10 +453,10 @@ function renderFolder(){
         b.textContent=node.name;b.title=node.path;b.onclick=()=>void fileTransaction(async()=>{
           if(!folder)return;
           const existing=destinationMatches(tabs,node.path);
-          if(existing){activate(existing);return}
+          if(existing){if(activate(existing))hideMobileSidebar();return}
           if(!await prepareLegacyReplace())return;
           const opened=await native.openFolderFile({rootPath:folder.rootPath,path:node.path});
-          if(opened){await replaceLegacyIfNeeded(opened);if(mobileViewport.matches){workspace.classList.remove('sidebar-mobile-open');updateSidebarButton()}}
+          if(opened){if(await replaceLegacyIfNeeded(opened))hideMobileSidebar()}
           else status('无法打开该文件，请刷新文件列表。',true);
         });
         parent.append(b);
@@ -500,6 +499,15 @@ function updateSidebarButton(){
   const shown=mobileViewport.matches?workspace.classList.contains('sidebar-mobile-open'):!workspace.classList.contains('outline-hidden');
   $('outline-toggle').setAttribute('aria-expanded',String(shown));
   $('outline-toggle').title=shown?'隐藏侧栏':'显示侧栏';
+}
+// A successful selection closes the narrow overlay. Failed/canceled switches
+// leave it open, and keyboard focus cannot be stranded in a hidden drawer.
+function hideMobileSidebar(){
+  if(!mobileViewport.matches||!workspace.classList.contains('sidebar-mobile-open'))return;
+  const focused=document.activeElement;
+  const restore=$('outline-pane').contains(focused)||focused===$('sidebar-shade');
+  workspace.classList.remove('sidebar-mobile-open');updateSidebarButton();
+  if(restore)$('outline-toggle').focus();
 }
 function showSidebar(){
   workspace.classList.remove('outline-hidden');
@@ -725,7 +733,7 @@ document.addEventListener('click',e=>{
 });
 $('outline-toggle').onclick=toggleSidebar;
 mobileViewport.addEventListener('change',()=>{workspace.classList.remove('sidebar-mobile-open');updateSidebarButton()});
-$('sidebar-shade').onclick=()=>{workspace.classList.remove('sidebar-mobile-open');updateSidebarButton()};
+$('sidebar-shade').onclick=hideMobileSidebar;
 $('recent-menu').addEventListener('toggle',()=>{if($('recent-menu').open)void refreshRecent()});
 document.addEventListener('click',e=>{if(!$('recent-menu').contains(e.target))$('recent-menu').open=false});
 native?.onMenuAction?.(action);
@@ -838,7 +846,7 @@ document.addEventListener('keydown',e=>{
     activate(tabs[index]);return;
   }
   if(e.key==='Escape'&&workspace.classList.contains('sidebar-mobile-open')){
-    workspace.classList.remove('sidebar-mobile-open');updateSidebarButton();
+    hideMobileSidebar();
   }
 });
 const splitter=$('splitter');let drag=null;

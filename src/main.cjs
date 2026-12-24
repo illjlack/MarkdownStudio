@@ -21,6 +21,13 @@ const APP_TITLE = APP_NAME + ' ' + APP_VERSION;
 const DIST = path.join(__dirname, '..', 'dist');
 const INDEX = path.join(DIST, 'index.html');
 const INDEX_URL = pathToFileURL(INDEX).href;
+// The packaged primary executable carries the same multi-resolution ICO.
+// Use a real resource path outside ASAR for Windows' native small/large window
+// icons; the source PNG remains suitable for Linux development.
+const ICON_DIR = app.isPackaged && typeof process.resourcesPath === 'string'
+  ? process.resourcesPath : path.join(__dirname, '..', 'assets');
+const WINDOW_ICON = path.join(ICON_DIR, process.platform === 'win32' ? 'app.ico' : 'app.png');
+
 let writeQueue = Promise.resolve();
 const MAX_EXPORT_BYTES = 64 * 1024 * 1024;
 const channel = (name) => 'markdown-studio:' + name;
@@ -839,6 +846,7 @@ function createWindow(ses) {
   finishCloseProbe('deferred');
   mainWindow = new BrowserWindow({
     title: APP_TITLE,
+    icon: WINDOW_ICON,
     width: 1280, height: 880, minWidth: 640, minHeight: 480,
     backgroundColor: '#ffffff',
     show: false,

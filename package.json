@@ -1,6 +1,6 @@
 {
   "name": "markdown-studio",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Offline Windows-first Markdown editor with a clean reading renderer",
   "private": true,
   "main": "src/main.cjs",
@@ -9,7 +9,8 @@
     "start": "npm run build && electron .",
     "test": "node tests/smoke.cjs",
     "package": "npm run build && node scripts/package.cjs",
-    "postinstall": "node scripts/patch-codemirror.cjs"
+    "postinstall": "node scripts/patch-codemirror.cjs",
+    "icon:generate": "node scripts/generate-icon.cjs"
   },
   "engines": {
     "node": ">=22"

@@ -60,21 +60,21 @@
           <summary data-testid="recent" title="打开最近使用的文件">最近文件</summary>
           <div class="recent-list" id="recent-list" aria-label="最近文件"></div>
         </details>
-        <button data-action="openFolder">打开文件夹…</button>
+        <button data-action="openFolder">打开文件夹… <kbd>Ctrl+Shift+O</kbd></button>
         <button data-action="closeTab" data-testid="close-current-tab">关闭文档 <kbd>Ctrl+W</kbd></button>
         <hr>
         <button data-testid="save" data-action="save">保存 <kbd>Ctrl+S</kbd></button>
         <button data-testid="save-as" data-action="saveAs">另存为… <kbd>Ctrl+Shift+S</kbd></button>
         <hr>
         <button data-testid="export-html" data-action="exportHtml">导出 HTML…</button>
-        <button data-testid="export-pdf" data-action="exportPdf">导出 PDF…</button>
+        <button data-testid="export-pdf" data-action="exportPdf">导出 PDF… <kbd>Ctrl+Shift+P</kbd></button>
       </div>
     </details>
     <details class="chrome-popup" data-shell-menu="format" id="format-menu">
       <summary data-testid="format-menu-toggle" title="编辑与格式工具">格式</summary>
       <div class="shell-panel" id="format-tools" role="group" aria-label="Markdown 编辑工具">
         <button data-action="undo">撤销 <kbd>Ctrl+Z</kbd></button>
-        <button data-action="redo">重做</button>
+        <button data-action="redo">重做 <kbd>Ctrl+Y</kbd></button>
         <hr>
         <button data-format="heading">标题</button>
         <button data-format="bold">粗体 <kbd>Ctrl+B</kbd></button>

@@ -5,6 +5,7 @@ const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const { stageNativeRuntime, verifyRuntime, verifyAsar } = require('./native-runtime.cjs');
+const { readSourceIcon, verifyPackagedIcon } = require('./icon-gate.cjs');
 
 async function writeNotices(root, stage, lock) {
   const notices = [
@@ -35,6 +36,7 @@ async function main() {
   const root=path.join(__dirname,'..');
   const pkg=JSON.parse(await fs.readFile(path.join(root,'package.json'),'utf8'));
   const lock=JSON.parse(await fs.readFile(path.join(root,'package-lock.json'),'utf8'));
+  const icon=await readSourceIcon(await fs.realpath(root));
   const releaseRoot=path.join(root,'release');
   const release=path.join(releaseRoot,'v'+pkg.version+'-'+new Date().toISOString().replace(/[:.]/g,'-'));
   await fs.mkdir(releaseRoot,{recursive:true});
@@ -64,7 +66,9 @@ async function main() {
       path.join(root,'node_modules/@electron/packager/bin/electron-packager.mjs'),
       stage,'MarkdownStudio','--platform=win32','--arch=x64',
       '--electron-version='+pkg.devDependencies.electron,
-      '--out='+pendingRelease,'--asar','--no-prune'
+      '--out='+pendingRelease,'--asar','--no-prune',
+      '--app-version='+pkg.version,'--win32metadata.CompanyName=Markdown Studio','--icon='+icon.ico,
+      '--extra-resource='+icon.ico,'--extra-resource='+icon.png
     ];
     const zipDir=path.join(root,'artifacts'),zipName='electron-v'+pkg.devDependencies.electron+'-win32-x64.zip';
     try {
@@ -77,8 +81,10 @@ async function main() {
     const child=spawnSync(process.execPath,args,{cwd:root,stdio:'inherit'});
     if(child.error||child.status!==0)throw Error('Packager failed: '+(child.error?.message||child.status));
     const product='MarkdownStudio-win32-x64';
-    await fs.access(path.join(pendingRelease,product,'MarkdownStudio.exe'));
-    const packagedAsar=path.join(pendingRelease,product,'resources','app.asar');
+    const exe=path.join(pendingRelease,product,'MarkdownStudio.exe');
+    const resources=path.join(pendingRelease,product,'resources');
+    console.log(await verifyPackagedIcon(exe,resources,icon,pkg.version));
+    const packagedAsar=path.join(resources,'app.asar');
     console.log('Final app.asar '+await verifyAsar(packagedAsar,audit));
     await fs.rename(pendingRelease,release);
     pendingRelease=null;

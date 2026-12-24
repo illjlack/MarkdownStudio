@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>Markdown Studio</title>
+  <desc>An original dark serif M on a softly rounded ivory tile.</desc>
+  <rect x="13" y="16" width="230" height="230" rx="48" fill="#222326" opacity=".09"/>
+  <rect x="13" y="11" width="230" height="230" rx="48" fill="#f9f8f5" stroke="#c9c9c7" stroke-width="4"/>
+  <path fill="#303033" d="M50 65H95L129 151L166 65H206V74H193V180H206V189H155V180H168V96L127 191H121L82 96V180H96V189H50V180H64V74H50Z"/>
+</svg>

@@ -152,8 +152,8 @@ async function step(name,fn){await fn();console.log('PASS',name)}
       await p.keyboard.press('Control+z');await reading(p,'A_EDIT',false);
       await tab(p,'beta.md');await reading(p,'B_EDIT');
       await p.keyboard.press('Control+z');await reading(p,'B_EDIT',false);
-      await p.keyboard.press('Control+Shift+z');await reading(p,'B_EDIT');
-      await tab(p,'alpha.md');await p.keyboard.press('Control+Shift+z');await reading(p,'A_EDIT');
+      await p.keyboard.press(process.platform==='win32'?'Control+y':'Control+Shift+z');await reading(p,'B_EDIT');
+      await tab(p,'alpha.md');await p.keyboard.press(process.platform==='win32'?'Control+y':'Control+Shift+z');await reading(p,'A_EDIT');
       await p.waitForFunction(({a,b})=>window.__workspaceStub.drafts[a]?.text.includes('A_EDIT')&&window.__workspaceStub.drafts[b]?.text.includes('B_EDIT'),{a,b});
       const map=await p.evaluate(()=>window.__workspaceStub.drafts);
       assert.ok(!map[a].text.includes('B_EDIT')&&!map[b].text.includes('A_EDIT'));

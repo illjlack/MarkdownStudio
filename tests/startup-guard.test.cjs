@@ -140,7 +140,7 @@ test('actual current main: same-version stays silent, focuses existing window an
   primary.app.quit();
 });
 
-for(const [version,env] of [['0.4.0','MDS_LEGACY_04_MAIN'],['0.5.0','MDS_LEGACY_05_MAIN'],['0.5.1','MDS_LEGACY_051_MAIN'],['0.5.2','MDS_LEGACY_052_MAIN'],['unknown','']]){
+for(const [version,env] of [['0.4.0','MDS_LEGACY_04_MAIN'],['0.5.0','MDS_LEGACY_05_MAIN'],['0.5.1','MDS_LEGACY_051_MAIN'],['0.5.2','MDS_LEGACY_052_MAIN'],['0.5.3','MDS_LEGACY_053_MAIN'],['unknown','']]){
   test('legacy '+version+' or unknown owner: no silent launch, stale marker never hides notice, owner and draft unchanged',async t=>{
     const f=await fixture(t),lock={};
     const stale=JSON.stringify(createChallenge(VERSION));

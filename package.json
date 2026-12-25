@@ -1,0 +1,140 @@
+{
+  "name": "markdown-studio-editor",
+  "displayName": "Markdown Studio — 即时编辑",
+  "publisher": "mds-local",
+  "description": "MDS-style local-first live Markdown editor for VS Code. Edit Markdown directly with quiet reading typography, Mermaid, equations, tables and highlighted code.",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "icon": "assets/app.png",
+  "main": "./dist/extension.cjs",
+  "extensionKind": [
+    "ui"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true,
+      "description": "No code execution, network or workspace modification other than explicitly editing the opened Markdown document and chosen export destinations."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Local desktop Markdown documents only."
+    }
+  },
+  "activationEvents": [
+    "onCustomEditor:mds.editor",
+    "onCommand:mds.editor.open",
+    "onCommand:mds.editor.openBeside"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "mds.editor.open",
+        "title": "打开即时编辑器",
+        "category": "Markdown Studio",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "mds.editor.openBeside",
+        "title": "在侧边打开即时编辑器",
+        "category": "Markdown Studio",
+        "icon": "$(open-preview)"
+      }
+    ],
+    "customEditors": [
+      {
+        "viewType": "mds.editor",
+        "displayName": "Markdown Studio — 即时编辑",
+        "selector": [
+          {
+            "filenamePattern": "*.md"
+          },
+          {
+            "filenamePattern": "*.markdown"
+          },
+          {
+            "filenamePattern": "*.mdown"
+          },
+          {
+            "filenamePattern": "*.mkd"
+          },
+          {
+            "filenamePattern": "*.mkdn"
+          }
+        ],
+        "priority": "option"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "mds.editor.openBeside",
+          "when": "editorLangId == markdown",
+          "group": "navigation@90"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "mds.editor.open",
+          "when": "resourceLangId == markdown",
+          "group": "navigation@90"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "mds.editor.openBeside",
+        "key": "ctrl+alt+m",
+        "mac": "cmd+alt+m",
+        "when": "editorTextFocus && editorLangId == markdown"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node scripts/build.cjs",
+    "test": "node --test tests/*.test.cjs",
+    "package": "npm run build && vsce package --no-dependencies --allow-missing-repository",
+    "test:browser": "node tests/browser-smoke.cjs",
+    "test:host": "node tests/run-extension-host.cjs",
+    "postinstall": "node scripts/patch-codemirror.cjs"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "6.20.4",
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/lang-cpp": "6.0.3",
+    "@codemirror/lang-css": "6.3.1",
+    "@codemirror/lang-html": "6.4.12",
+    "@codemirror/lang-javascript": "6.2.5",
+    "@codemirror/lang-json": "6.0.2",
+    "@codemirror/lang-markdown": "6.5.3",
+    "@codemirror/lang-python": "6.2.1",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/legacy-modes": "6.5.5",
+    "@codemirror/lint": "6.9.8",
+    "@codemirror/search": "6.7.3",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.4",
+    "dompurify": "3.5.2",
+    "highlight.js": "11.13.0",
+    "katex": "0.19.1",
+    "markdown-it": "15.2.1",
+    "markdown-it-footnote": "4.1.0",
+    "markdown-it-task-lists": "2.1.1",
+    "mermaid": "11.17.2"
+  },
+  "devDependencies": {
+    "@vscode/test-electron": "4.0.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.1"
+  },
+  "overrides": {
+    "katex": "$katex"
+  },
+  "license": "SEE LICENSE IN LICENSE"
+}

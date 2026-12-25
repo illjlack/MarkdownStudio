@@ -240,6 +240,10 @@ async function step(name,fn){await fn();console.log('PASS',name)}
       await clickControl(p,'new');await active(p,'未命名.md');
       const cm=p.locator('.cm-content[contenteditable=true]');
       await cm.click();await p.keyboard.insertText('Alpha Beta');
+      // Settle the initial render and record its actual node. Save As changes
+      // its resource scope and must render a fresh node even for plain text.
+      await p.waitForFunction(()=>[...document.querySelectorAll('#preview p')].some(n=>n.textContent==='Alpha Beta'));
+      await p.evaluate(()=>{window.__guardPreviewBefore=[...document.querySelectorAll('#preview p')].find(n=>n.textContent==='Alpha Beta')});
       await p.keyboard.press('Control+Home');
       for(let i=0;i<5;i++)await p.keyboard.press('Shift+ArrowRight');
       const before=await p.evaluate(()=>window.__workspaceStub.assetCalls.length);
@@ -252,7 +256,20 @@ async function step(name,fn){await fn();console.log('PASS',name)}
       await active(p,'guarded.md');await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
       assert.equal(await p.evaluate(()=>window.__workspaceStub.assetCalls.length),before,'must not import at new selection');
       assert.ok((await cm.textContent()).includes('Alpha Beta'));
-      assert.ok((await p.getByTestId('status').textContent()).includes('编辑位置发生变化'));
+      // Wait for the *actual* queued preview to replace the old path-scoped
+      // node, not just for native Save As to finish. There are no media or
+      // graph jobs in this fixture; two animation frames also drain the
+      // rendering completion microtasks before checking the status.
+      await p.waitForFunction(()=>window.__guardPreviewBefore&&!window.__guardPreviewBefore.isConnected&&
+        [...document.querySelectorAll('#preview p')].some(n=>n.textContent==='Alpha Beta'));
+      await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      assert.ok((await p.getByTestId('status').textContent()).includes('编辑位置发生变化'),'late render must preserve operation warning');
+      assert.equal(await p.getByTestId('status').getAttribute('data-error'),'true');
+      assert.equal(await p.evaluate(()=>window.__workspaceStub.assetCalls.length),before,'no delayed import');
+      // A newer explicit action is allowed to replace the prior warning.
+      await clickControl(p,'save');
+      await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy&&document.querySelector('#status').textContent==='文档尚未修改');
+      assert.equal(await p.getByTestId('status').getAttribute('data-error'),'false');
       await p.getByRole('button',{name:'关闭 guarded.md',exact:true}).click();
       await p.waitForFunction(()=>!document.querySelector('#workspace').dataset.busy);
       assert.equal(await p.getByRole('tab').count(),2);

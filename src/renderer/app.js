@@ -55,7 +55,11 @@ const externalQueue=[];
 let sidebarMode='outline', folder=null, selectedTreeKey=null; const expandedDirs=new Set();
 const mobileViewport=window.matchMedia('(max-width:760px)');
 
-function status(text,error=false){$('status').textContent=text;$('status').title=text;$('status').dataset.error=String(error)}
+// A delayed preview must not overwrite a more recent user-operation status.
+// Capture ownership when the render is scheduled, not when its timer fires.
+let statusEpoch=0;
+function status(text,error=false){$('status').textContent=text;$('status').title=text;$('status').dataset.error=String(error);return ++statusEpoch}
+function renderStatus(owner,text,error=false){if(owner===statusEpoch)status(text,error)}
 const shell=installShellControls({native,onPreferenceError:()=>status('视图偏好未保存；当前编辑不受影响。',true),preserveEditorFocus:()=>editor.isTableCellEditing?.()||editor.isInputPending?.()});
 function humanError(error){return String(error?.message||error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')}
 function isDirty(tab=session){return dirty(tab)}
@@ -226,12 +230,12 @@ function initTab(){
   if(preferred==='split')void runRender(revision,{scroll:0});
   else setMode(preferred,{persist:false});
 }
-function runOutline(r=revision,{quiet=false}={}){
+function runOutline(r=revision,{quiet=false,statusOwner=statusEpoch}={}){
   if(r!==revision||!session)return;
   try{
     makeOutline(parseMarkdownOutline(session.text));
-    if(!quiet)status(isDirty()?'已修改，尚未保存':'就绪');
-  }catch(error){if(!quiet)status('目录解析失败：'+humanError(error),true)}
+    if(!quiet)renderStatus(statusOwner,isDirty()?'已修改，尚未保存':'就绪');
+  }catch(error){if(!quiet)renderStatus(statusOwner,'目录解析失败：'+humanError(error),true)}
 }
 function releaseHiddenPreview(){
   clearTimeout(timer);
@@ -239,14 +243,14 @@ function releaseHiddenPreview(){
   disposeRenderedContent(preview);
 }
 function scheduleRender(){
-  revision++;clearTimeout(timer);status('正在渲染…');
-  const current=revision;
+  revision++;clearTimeout(timer);
+  const statusOwner=status('正在渲染…'),current=revision;
   timer=setTimeout(()=>{
-    if(previewVisible())void runRender(current);
-    else runOutline(current);
+    if(previewVisible())void runRender(current,{statusOwner});
+    else runOutline(current,{statusOwner});
   },180);
 }
-async function runRender(r=revision,{scroll}={}){
+async function runRender(r=revision,{scroll,statusOwner=statusEpoch}={}){
   clearTimeout(timer);if(r!==revision||!session)return;
   if(renderingRevision===r)return renderPromise;
   renderingRevision=r;
@@ -272,8 +276,8 @@ async function runRender(r=revision,{scroll}={}){
     renderedRevision=r;makeOutline(result?.outline||[]);
     previewScroll.scrollTop=prevTop;
     const n=result?.errors?.length||0;
-    status(n?`预览完成 · ${n} 个渲染问题`:isDirty(tab)?'已修改，尚未保存':'就绪',n>0);
-  }).catch(e=>{if(isCurrent())status('渲染失败：'+String(e?.message||e),true)});
+    renderStatus(statusOwner,n?`预览完成 · ${n} 个渲染问题`:isDirty(tab)?'已修改，尚未保存':'就绪',n>0);
+  }).catch(e=>{if(isCurrent())renderStatus(statusOwner,'渲染失败：'+String(e?.message||e),true)});
   await renderPromise;
   if(renderingRevision===r)renderingRevision=-1;
 }

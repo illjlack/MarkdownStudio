@@ -113,14 +113,21 @@ async function actualApp(browser){
     assert.deepEqual(await geometry(p),before);
   }
   await capture(p,'actual-app-code-active');
+  await header(p).click();assert.equal(await p.locator('.cm-live-code-header').innerText(),F+'javascript');
+  assert.equal(await p.locator('#position').textContent(),'Ln 1, Col 4');
+  await capture(p,'actual-app-explicit-opening-fence');
+  await p.keyboard.press('Home');await p.keyboard.press('Shift+End');await p.keyboard.insertText(F+'cpp');
+  assert.equal(await p.locator('.cm-live-code-header').innerText(),F+'cpp');
+  await p.keyboard.press('Escape');await quiet(p,'cpp');
+  const xy=await glyph(p,1,9);await p.mouse.click(xy.x,xy.y);
   await p.keyboard.press('End');await p.keyboard.insertText(' // edited');
-  const expected=sample.replace('console.log(title);','console.log(title); // edited');
+  const expected=sample.replace(F+'javascript',F+'cpp').replace('console.log(title);','console.log(title); // edited');
   await clickControl(p,'save');await p.waitForFunction(()=>__headerReview.saved.length>0);
   const saved=await p.evaluate(()=>__headerReview.saved.at(-1));
   assert.equal(saved.text,expected);assert.deepEqual([saved.bom,saved.eol,saved.encoding],[true,'\r\n','utf8']);
   await clickControl(p,'export-html');await p.waitForFunction(()=>!!__headerReview.html);
   assert.ok((await p.evaluate(()=>__headerReview.html.html)).includes('// edited'));
-  await quiet(p);
+  await quiet(p,'cpp');
   await capture(p,'actual-app-code-save');
  }finally{await context.close()}
 }
@@ -203,18 +210,116 @@ async function actualApp(browser){
    await p.keyboard.press('ArrowLeft');assert.equal(await cursor(p),bodyEnd);
    await quiet(p);await clean(p,fixture);
   });
-  await test('separate language header edits info only, Home/End/Backspace/Delete and Enter preserve fences',async()=>{
-   await prepare(p,fixture,body);await header(p).click();
-   assert.equal(await cursor(p),fixture.indexOf('javascript'));assert.equal(await lineDOM(p,3),'javascript');
-   await p.keyboard.press('Home');assert.equal(await cursor(p),fixture.indexOf('javascript'));
+  await test('explicit header click reveals exact opening fence, Home/End and language editing preserve body geometry',async()=>{
+   await prepare(p,fixture,body);const before=await geometry(p);await header(p).click();
+   assert.equal(await cursor(p),fixture.indexOf('javascript'));assert.equal(await lineDOM(p,3),F+'javascript');
+   assert.deepEqual(await geometry(p),before);assert.equal(await lineDOM(p,6),'');
+   await capture(p,'explicit-opening-fence-source');
+   await p.keyboard.press('Home');assert.equal(await cursor(p),open);
    await p.keyboard.press('Backspace');assert.equal(await value(p),fixture);
+   await p.keyboard.press('Shift+End');await p.keyboard.press('Control+c');
+   assert.equal(await p.evaluate(()=>copied),F+'javascript');
+   await p.keyboard.press('Home');for(let i=0;i<3;i++)await p.keyboard.press('ArrowRight');
+   assert.equal(await cursor(p),fixture.indexOf('javascript'));
    await p.keyboard.press('Shift+End');await p.keyboard.insertText('typescript');
    const expected=fixture.replace('javascript','typescript');assert.equal(await value(p),expected);
+   assert.equal(await lineDOM(p,3),F+'typescript');
    await p.keyboard.press('End');await p.keyboard.press('Delete');assert.equal(await value(p),expected);
    await p.keyboard.press('Enter');await quiet(p,'typescript');assert.equal(await cursorLine(p),4);
+   assert.deepEqual(await geometry(p),before);
    await p.evaluate(()=>editor.undo());assert.equal(await value(p),fixture);await select(p,body);await quiet(p);
    await p.evaluate(()=>editor.redo());assert.equal(await value(p),expected);
    await p.evaluate(()=>editor.undo());assert.equal(await value(p),fixture);
+  });
+  await test('exact original backtick length, tilde, indentation, trailing spaces and explicit header glyph clicks',async()=>{
+   const variants=[
+    {top:'  '+F+'`cpp  ',bottom:'  '+F+'`',label:'cpp'},
+    {top:' ~~~python  ',bottom:' ~~~~~',label:'python'},
+    {top:F,bottom:F,label:'代码'},
+   ];
+   for(const {top,bottom,label} of variants){
+    const src=['前文','',top,'    int value = 1;',bottom,'','后文'].join('\n');
+    await prepare(p,src,1);await quiet(p,label);const before=await geometry(p);
+    await header(p).click();assert.equal(await lineDOM(p,3),top);
+    assert.equal(await lineDOM(p,5),'');assert.deepEqual(await geometry(p),before);
+    // Click an actual raw opening-fence glyph boundary, not a programmatic
+    // source offset; the selection must point into the original delimiter.
+    const xy=await p.locator('.cm-live-code-header').evaluate(el=>{
+     const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let n;
+     while(n=walker.nextNode()){
+      const at=n.textContent.search(/[`~]/);if(at<0)continue;
+      const r=document.createRange();r.setStart(n,at+1);r.collapse(true);
+      const b=r.getBoundingClientRect();return{x:b.left+.1,y:(b.top+b.bottom)/2};
+     }throw Error('missing raw opening glyph');
+    });
+    await p.mouse.click(xy.x,xy.y);assert.equal(await cursor(p),src.indexOf(top)+top.search(/[`~]/)+1);
+    await p.keyboard.press('Home');await p.keyboard.press('Shift+End');await p.keyboard.press('Control+c');
+    assert.equal(await p.evaluate(()=>copied),top);
+    await p.keyboard.press('Escape');await quiet(p,label);assert.deepEqual(await geometry(p),before);await clean(p,src);
+   }
+  });
+  await test('deliberate opening delimiter removal falls back raw; keyboard undo/redo and repair retain explicit header',async()=>{
+   await prepare(p,fixture,body);await header(p).click();await p.keyboard.press('Home');
+   for(let i=0;i<3;i++)await p.keyboard.press('Shift+ArrowRight');
+   await p.keyboard.press('Delete');
+   const removed=fixture.slice(0,open)+fixture.slice(open+3);
+   assert.equal(await value(p),removed);assert.equal(await lineDOM(p,3),'javascript');
+   assert.equal(await p.locator('.cm-live-code-body').count(),0);
+   await p.keyboard.press('Control+z');assert.equal(await value(p),fixture);
+   assert.equal(await lineDOM(p,3),F+'javascript');assert.equal(await header(p).count(),0);
+   await p.keyboard.press('Control+Shift+z');assert.equal(await value(p),removed);
+   await p.keyboard.press('Home');await p.keyboard.insertText(F);assert.equal(await value(p),fixture);
+   assert.equal(await lineDOM(p,3),F+'javascript');assert.equal(await header(p).count(),0);
+   // Deleting the entire opening line is an ordinary, exact source edit.
+   await p.keyboard.press('Home');await p.keyboard.press('Shift+End');await p.keyboard.press('Backspace');
+   const noHeader=fixture.slice(0,open)+fixture.slice(fixture.indexOf('\n',open));
+   assert.equal(await value(p),noHeader);assert.equal(await p.locator('.cm-live-code-body').count(),0);
+   await p.keyboard.press('Control+z');assert.equal(await value(p),fixture);assert.equal(await lineDOM(p,3),F+'javascript');
+   await p.keyboard.press('Escape');await quiet(p);
+   assert.equal(await value(p),fixture);
+   // Undo a deliberately invalid header *after* exiting the explicit edit.
+   // A newly recognized hidden opener must not strand the native IME caret.
+   await prepare(p,fixture,body);await header(p).click();
+   await p.keyboard.press('Home');for(let i=0;i<3;i++)await p.keyboard.press('Shift+ArrowRight');
+   await p.keyboard.press('Delete');assert.equal(await value(p),removed);
+   await p.keyboard.press('Escape');await p.keyboard.press('Control+z');
+   assert.equal(await value(p),fixture);await quiet(p);
+   await p.waitForTimeout(20);assert.equal(await cursorLine(p),4,'Undo restored valid block; caret must be native body, not hidden opener');
+   const at=await cursor(p),cdp=await p.context().newCDPSession(p);
+   await cdp.send('Input.imeSetComposition',{text:'zhong',selectionStart:5,selectionEnd:5});
+   await cdp.send('Input.insertText',{text:'中'});await p.waitForTimeout(150);await cdp.detach();
+   assert.equal(await value(p),fixture.slice(0,at)+'中'+fixture.slice(at));
+   assert.equal(await p.evaluate(()=>editor.isInputPending()),false);
+  });
+  await test('header language deletion, body click, toolbar blur and Chinese IME are lossless; Escape exits not undo',async()=>{
+   await prepare(p,fixture,body);const before=await geometry(p);await header(p).click();
+   await p.keyboard.press('Shift+End');await p.keyboard.press('Delete');
+   const noLang=fixture.replace(F+'javascript',F);assert.equal(await value(p),noLang);
+   assert.equal(await lineDOM(p,3),F);
+   await p.keyboard.press('Escape');await quiet(p,'代码');
+   assert.equal(await value(p),noLang);await p.evaluate(()=>editor.undo());assert.equal(await value(p),fixture);
+   await select(p,body);await header(p).click();
+   // Blur to a real other focusable control collapses the valid header
+   // without stealing focus or changing any canonical source bytes.
+   await p.evaluate(()=>{const b=document.createElement('button');b.id='outside-header';b.textContent='other';
+      b.style.cssText='position:absolute;right:0;top:0;z-index:10';document.body.append(b)});
+   await p.locator('#outside-header').click();await header(p).waitFor({state:'visible'});
+   assert.equal(await p.evaluate(()=>document.activeElement.id),'outside-header');
+   assert.equal(await value(p),fixture);assert.deepEqual(await geometry(p),before);
+   await header(p).click();
+   const at=await cursor(p),cdp=await p.context().newCDPSession(p);await p.evaluate(()=>changes.length=0);
+   await cdp.send('Input.imeSetComposition',{text:'zhong',selectionStart:5,selectionEnd:5});
+   assert.equal(await value(p),fixture.slice(0,at)+'zhong'+fixture.slice(at));assert.deepEqual(await changes(p),[]);
+   assert.equal(await lineDOM(p,3),F+'zhongjavascript');
+   await cdp.send('Input.insertText',{text:'中'});await p.waitForTimeout(150);await cdp.detach();
+   const expected=fixture.slice(0,at)+'中'+fixture.slice(at);
+   assert.equal(await value(p),expected);assert.deepEqual(await changes(p),[expected]);
+   assert.equal(await p.evaluate(()=>editor.isInputPending()),false);assert.equal(await lineDOM(p,3),F+'中javascript');
+   await p.keyboard.press('Escape');await quiet(p,'中javascript');assert.equal(await value(p),expected);
+   await p.evaluate(()=>editor.undo());assert.equal(await value(p),fixture);await select(p,body);await quiet(p);
+   // A real body click, rather than header blur, also ends explicit editing.
+   await header(p).click();await clickGlyph(p,1,9,5);await quiet(p);assert.equal(await value(p),fixture);
+   await p.evaluate(()=>document.querySelector('#outside-header')?.remove());
   });
   await test('body typing, Enter, multiline paste, selection copy and Undo/Redo preserve full source',async()=>{
    await prepare(p,fixture,body+6);await p.keyboard.insertText('new_');

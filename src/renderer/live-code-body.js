@@ -5,7 +5,8 @@ import { finishTableCell } from './table-cell-edit.js';
 
 // A fenced code body is native CodeMirror text in *both* focused and
 // unfocused live mode. Delimiters are structural source, not text widgets to
-// click through. The only explicit header edit is the native info string.
+// click through. An explicit header activation alone reveals the actual
+// opening fence line, including its original delimiters and info string.
 export const editCodeLanguage = StateEffect.define();
 const scopeOf = i => typeof i.assetScope === 'function' ? i.assetScope() : i.assetScope;
 const hide = Decoration.replace({ inclusive: false });
@@ -35,8 +36,8 @@ class CodeLanguageHeader extends WidgetType {
     button.type = 'button';
     button.className = 'cm-live-code-language';
     button.textContent = this.header.label;
-    button.title = '编辑代码语言';
-    button.setAttribute('aria-label', '编辑代码语言：' + this.header.label);
+    button.title = '编辑代码围栏原文';
+    button.setAttribute('aria-label', '编辑代码围栏原文：' + this.header.label);
     button.setAttribute('contenteditable', 'false');
     button.addEventListener('mousedown', event => {
       if (event.button === 0) event.preventDefault();
@@ -173,32 +174,41 @@ export function renderCodeBody(ranges, block, state, interaction, epoch, languag
   for (let n = doc.lineAt(bodyFrom).number; !empty&&n <= doc.lineAt(bodyTo).number; n++) {
     ranges.push(bodyLine.range(doc.line(n).from));
   }
-  if (languageEdit === open.from) {
-    if (open.from < open.markEnd) ranges.push(hide.range(open.from,open.markEnd));
-  } else {
+  if (languageEdit !== open.from) {
     ranges.push(Decoration.replace({ widget:new CodeLanguageHeader(open,interaction,epoch), inclusive:false })
       .range(open.from,open.to));
   }
   ranges.push(empty||after?Decoration.replace({widget:new VirtualCodeInsertion(block,after?'after':'empty',interaction,epoch),inclusive:false}).range(close.from,close.to):hide.range(close.from,close.to));
 }
 
-// A language edit is active only after the explicit header button and only
-// while its selection stays inside the info string. No secondary text state.
-export function nextCodeLanguageEdit(previous, tr, blocks) {
+// Explicit header editing is a selection-scoped interaction, not another
+// source buffer. Keep the session on that physical line even if the user
+// temporarily makes its delimiter invalid. If the actual grammar no longer
+// recognizes a code block, its normal raw-source fallback applies. Restoring
+// a valid delimiter while still on this line must not hide the caret.
+export function nextCodeLanguageEdit(previous, tr) {
   let target = previous == null ? null : tr.changes.mapPos(previous,-1);
-  for (const eff of tr.effects) if (eff.is(editCodeLanguage)) target = eff.value;
-  if (target == null) return null;
-  const f = blocks.find(b => b.codeFences?.open.from === target)?.codeFences;
-  if (!f) return null;
-  return tr.state.selection.ranges.every(sel => sel.from >= f.open.markEnd && sel.to <= f.open.to)
-    ? target : null;
+  let explicit=false;
+  for (const eff of tr.effects) if (eff.is(editCodeLanguage)) {target=eff.value;explicit=true;}
+  if (target == null || target<0 || target>tr.newDoc.length) return null;
+  if(!explicit&&previous!=null&&tr.docChanged){
+    const oldLine=tr.startState.doc.lineAt(previous);
+    let crossesLine=false;
+    tr.changes.iterChanges((from,to,_a,_b,inserted)=>{
+      if(from<oldLine.from&&to>=oldLine.from||from<=oldLine.to&&to>oldLine.to||
+        from>=oldLine.from&&from<=oldLine.to&&inserted.toString().includes('\n'))crossesLine=true;
+    });
+    if(crossesLine)return null;
+  }
+  const line=tr.newDoc.lineAt(target);
+  if(line.from!==target)return null;
+  return tr.newSelection.ranges.every(sel=>sel.from>=line.from&&sel.to<=line.to)?target:null;
 }
-const within = (r,from,to) => r.from >= from && r.to <= to;
 const bodyFences = field => state => state.field(field,false)?.blocks
   .filter(b => !!b.codeFences).map(b => b.codeFences) || [];
 
-export function mapCodeFences(f, change) {
-  const open={...f.open,from:change.mapPos(f.open.from,1),to:change.mapPos(f.open.to,1),markEnd:change.mapPos(f.open.markEnd,-1)};
+export function mapCodeFences(f, change, languageEdit=null) {
+  const open={...f.open,from:change.mapPos(f.open.from,languageEdit===f.open.from?-1:1),to:change.mapPos(f.open.to,1),markEnd:change.mapPos(f.open.markEnd,-1)};
   const close={...f.close,from:change.mapPos(f.close.from,1),to:change.mapPos(f.close.to,-1)};
   // Derive body endpoints from its real structural separators, never from
   // the post-insert caret. The delimiter-adjacent newline isn't body text.
@@ -215,8 +225,7 @@ function protectedChange(tr,f,languageEdit) {
     if(blocked)return;
     const insert=inserted.toString(), insertion=from===to;
     if (from <= f.open.from && to >= f.close.to && !insertion) return;
-    if (languageEdit===f.open.from && from>=f.open.markEnd && to<=f.open.to &&
-        !insert.includes('\n') && (f.open.fenceChar!=='`' || !insert.includes('`'))) return;
+    if (languageEdit===f.open.from && from>=f.open.from && to<=f.open.to && !insert.includes('\n')) return;
     if (from >= f.bodyFrom && to <= f.bodyTo) return;
     if (insertion && from===f.open.from && insert.endsWith('\n')) return;
     if (insertion && from===f.close.to && insert.startsWith('\n')) return;
@@ -237,7 +246,7 @@ function normalizeSelection(sel,fences,languageEdit,allowEOF,docLength) {
   const snapped=(pos,empty,explicitEnd)=>{
     for(const f of fences){
       if(pos>=f.open.from&&pos<f.bodyFrom){
-        if(languageEdit===f.open.from&&pos>=f.open.markEnd&&pos<=f.open.to)return pos;
+        if(languageEdit===f.open.from&&pos<=f.open.to)return pos;
         if(!empty&&pos===f.open.from)return pos;
         changed=true;return f.bodyFrom;
       }
@@ -253,6 +262,30 @@ function normalizeSelection(sel,fences,languageEdit,allowEOF,docLength) {
     return EditorSelection.range(snapped(r.anchor,false,false),snapped(r.head,false,false));
   });
   return changed?EditorSelection.create(ranges,sel.mainIndex):null;
+}
+
+// Undo/Redo can restore a previously invalid fence after its explicit edit
+// session has ended. That fence did not exist in the *old* tree, so ordinary
+// mapped selection protection cannot know it. Collapse a history selection
+// wholly inside its newly hidden delimiter to the actual native body. This
+// is only a caret correction, never a source/history rewrite.
+function restoredFenceCaret(state,field){
+  const next=state.field(field,false);
+  if(!next)return null;
+  let changed=false;
+  const ranges=state.selection.ranges.map(r=>{
+    for(const b of next.blocks){
+      const f=b.codeFences;if(!f)continue;
+      if(next.languageEdit!==f.open.from&&r.from>=f.open.from&&r.to<=f.open.to){
+        changed=true;return EditorSelection.cursor(f.bodyFrom);
+      }
+      if(r.from>=f.close.from&&r.to<=f.close.to&&!(r.empty&&r.head===f.close.to&&f.close.to===state.doc.length)){
+        changed=true;return EditorSelection.cursor(f.bodyTo);
+      }
+    }
+    return r;
+  });
+  return changed?EditorSelection.create(ranges,state.selection.mainIndex):null;
 }
 
 export function codeBodyProtection(field,interaction) {
@@ -304,7 +337,7 @@ export function codeBodyProtection(field,interaction) {
     // Map only selections through accepted local edits. A wholesale
     // programmatic document reset is managed by the editor facade, not here.
     if(tr.docChanged&&!tr.annotation(Transaction.userEvent))return tr;
-    const mapped=fences.map(f=>mapCodeFences(f,tr.changes)).filter(f=>f.open.from<f.bodyFrom&&f.bodyFrom<=f.bodyTo&&f.bodyTo<f.close.to);
+    const mapped=fences.map(f=>mapCodeFences(f,tr.changes,languageEdit)).filter(f=>f.open.from<f.bodyFrom&&f.bodyFrom<=f.bodyTo&&f.bodyTo<f.close.to);
     const allowEOF=tr.isUserEvent('select.codeBoundary');
     const normalized=normalizeSelection(tr.newSelection,mapped,
       languageEdit==null?null:tr.changes.mapPos(languageEdit,-1),allowEOF,tr.newDoc.length);
@@ -342,9 +375,9 @@ export function codeBodyNavigation(field) {
     for(const f of fences){
       const inBody=head>=f.bodyFrom&&head<=f.bodyTo;
       const first=state.doc.lineAt(f.bodyFrom).number,last=state.doc.lineAt(f.bodyTo).number;
-      if(state.field(field).languageEdit===f.open.from && head>=f.open.markEnd&&head<=f.open.to){
+      if(state.field(field).languageEdit===f.open.from && head>=f.open.from&&head<=f.open.to){
         if(vertical)return dispatch(view,f.bodyFrom,extend,editCodeLanguage.of(null));
-        if(dir<0&&head===f.open.markEnd||dir>0&&head===f.open.to)return true;
+        if(dir<0&&head===f.open.from||dir>0&&head===f.open.to)return true;
         return false;
       }
       if (head===f.close.to&&head===state.doc.length && dir<0) return dispatch(view,f.bodyTo,extend);
@@ -373,21 +406,25 @@ export function codeBodyNavigation(field) {
     }
     return false;
   };
-  const headerDone=view=>{
+  const headerDone=(dismissInvalid=false)=>view=>{
     const value=view.state.field(field),f=getFences(view.state).find(x=>x.open.from===value.languageEdit);
-    if(!f||view.composing||view.compositionStarted)return false;
-    return dispatch(view,f.bodyFrom,false,editCodeLanguage.of(null));
+    if(value.languageEdit==null||view.composing||view.compositionStarted)return false;
+    if(f)return dispatch(view,f.bodyFrom,false,editCodeLanguage.of(null));
+    if(!dismissInvalid)return false;
+    // Escape ends an invalid raw-header session without inventing or undoing
+    // text. Enter in raw fallback remains a normal source edit.
+    view.dispatch({effects:editCodeLanguage.of(null),userEvent:'select.codeLanguage'});return true;
   };
   const headerBoundary=(forward,extend)=>view=>{
     const f=getFences(view.state).find(f=>f.open.from===view.state.field(field).languageEdit);
     if(!f||view.composing||view.compositionStarted)return false;
-    return dispatch(view,forward?f.open.to:f.open.markEnd,extend);
+    return dispatch(view,forward?f.open.to:f.open.from,extend);
   };
   const edgeDelete=forward=>view=>{
     if(view.composing||view.compositionStarted||!view.state.selection.main.empty)return false;
     const h=view.state.selection.main.head,value=view.state.field(field);
     return getFences(view.state).some(f=>forward?h===f.bodyTo||value.languageEdit===f.open.from&&h===f.open.to:
-      h===f.bodyFrom||h===f.close.to||value.languageEdit===f.open.from&&h===f.open.markEnd);
+      h===f.bodyFrom||h===f.close.to||value.languageEdit===f.open.from&&h===f.open.from);
   };
   const docBoundary=forward=>view=>{
     const state=view.state;
@@ -405,7 +442,43 @@ export function codeBodyNavigation(field) {
     {key:'Backspace',run:edgeDelete(false)}, {key:'Delete',run:edgeDelete(true)},
     {key:'Home',run:headerBoundary(false,false),shift:headerBoundary(false,true)},
     {key:'End',run:headerBoundary(true,false),shift:headerBoundary(true,true)},
-    {key:'Enter',run:headerDone}, {key:'Escape',run:headerDone}, {key:'Tab',run:headerDone,shift:headerDone},
+    {key:'Enter',run:headerDone()}, {key:'Escape',run:headerDone(true)}, {key:'Tab',run:headerDone(),shift:headerDone()},
     {key:'Mod-End',run:docBoundary(true)}, {key:'Mod-Home',run:docBoundary(false)},
   ]));
+}
+
+// Leaving the editor itself also ends a scoped header interaction. Schedule
+// after the current focus/selection update, never re-enter IME or steal focus
+// from a toolbar/another widget. Body navigation is otherwise unchanged.
+export function codeHeaderFocus(field,interaction){
+  return EditorView.updateListener.of(update=>{
+    const view=update.view,state=update.state,value=state.field(field,false),target=value?.languageEdit;
+    // Native CM history explicitly bypasses transaction filters. Examine
+    // the committed state, then fix only a wholly hidden history selection.
+    if(update.transactions.some(tr=>tr.docChanged&&(tr.isUserEvent('undo')||tr.isUserEvent('redo')))){
+      const restored=restoredFenceCaret(state,field);
+      if(restored){
+        const original=state.selection;
+        const mapped=normalizeSelection(original,bodyFences(field)(state),target,false,state.doc.length);
+        queueMicrotask(()=>{
+          if(!view.dom.isConnected||view.state.doc!==state.doc||!view.state.field(field,false)||
+            view.composing||view.compositionStarted||interaction.isComposing?.()||interaction.destroyed?.())return;
+          const current=view.state.selection;
+          // The facade may already have snapped the same historical range.
+          // Never replace a new, independent selection made by the user.
+          if(current.eq(restored)||!current.eq(original)&&!(mapped&&current.eq(mapped)))return;
+          view.dispatch({selection:restored,userEvent:'select.codeHistory',scrollIntoView:true});
+        });
+      }
+    }
+    if(target==null||view.hasFocus||(!update.focusChanged&&!update.docChanged&&!update.selectionSet&&!update.transactions.length))return;
+    queueMicrotask(()=>{
+      const value=view.state.field(field,false);
+      if(!view.dom.isConnected||view.hasFocus||value?.languageEdit!==target||
+        view.composing||view.compositionStarted||interaction.isComposing?.()||interaction.destroyed?.())return;
+      const f=bodyFences(field)(view.state).find(fence=>fence.open.from===target);
+      view.dispatch({effects:editCodeLanguage.of(null),...(f?{selection:EditorSelection.cursor(f.bodyFrom)}:{}),
+        userEvent:'select.codeLanguage'});
+    });
+  });
 }

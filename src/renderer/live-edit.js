@@ -3,7 +3,7 @@ import { syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, keymap, ViewPlugin, WidgetType } from '@codemirror/view';
 import { cancelDetachedTableCell } from './table-cell-edit.js';
 import { inlineActivation, sourceTouched } from './live-syntax.js';
-import { codeBodyNavigation, codeBodyProtection, codeVirtualFocus } from './live-code-body.js';
+import { codeBodyNavigation, codeBodyProtection, codeVirtualFocus, codeHeaderFocus } from './live-code-body.js';
 import { createRichBlockField, richBlockNavigation, richBlockCandidate, touchedLines, intersects, liveRefresh, liveInvalidateAssets } from './live-blocks.js';
 export { liveInvalidateAssets } from './live-blocks.js';
 
@@ -471,6 +471,6 @@ const liveTheme = EditorView.theme({
 /** Mount via a Compartment. Removing it never alters source or history. */
 export function liveEditExtension(interaction={}) {
   const field=createRichBlockField(interaction);
-  return [liveTheme,field,codeBodyProtection(field,interaction),codeBodyNavigation(field),codeVirtualFocus,richBlockNavigation(field),keymap.of([{key:'Escape',run:cancelDetachedTableCell}]),
+  return [liveTheme,field,codeBodyProtection(field,interaction),codeBodyNavigation(field),codeVirtualFocus,codeHeaderFocus(field,interaction),richBlockNavigation(field),keymap.of([{key:'Escape',run:cancelDetachedTableCell}]),
     livePlugin,EditorView.editorAttributes.of({class:'cm-live-edit'})];
 }

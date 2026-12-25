@@ -4,7 +4,7 @@ import { Decoration, EditorView, keymap, WidgetType } from '@codemirror/view';
 import { renderReadonlyBlock, disposeRenderedContent } from './preview.js';
 import { installTableCells, detachTableCells, finishTableCell } from './table-cell-edit.js';
 import { inlineActivation } from './live-syntax.js';
-import { renderCodeBody, nextCodeLanguageEdit, mapCodeFences } from './live-code-body.js';
+import { renderCodeBody, nextCodeLanguageEdit, mapCodeFences, editCodeLanguage } from './live-code-body.js';
 import { ActiveDiagramPreview } from './active-diagram-preview.js';
 
 // The editor's Markdown text remains authoritative. Rich inactive blocks are
@@ -352,15 +352,15 @@ export function createRichBlockField(interaction) {
         // updates, while avoiding any re-render of its composing DOM.
         const blocks=tr.docChanged?value.blocks.map(block=>block.codeFences?{...block,
           from:tr.changes.mapPos(block.from,-1),to:tr.changes.mapPos(block.to,1),
-          codeFences:mapCodeFences(block.codeFences,tr.changes)}:block):value.blocks;
+          codeFences:mapCodeFences(block.codeFences,tr.changes,value.languageEdit)}:block):value.blocks;
         return {...value, blocks, epoch, languageEdit:value.languageEdit==null?null:tr.changes.mapPos(value.languageEdit,-1), invalid:true,
           decorations:tr.docChanged ? value.decorations.map(tr.changes) : value.decorations};
       }
       const tree=syntaxTree(state);
       const changed=value.invalid || tr.docChanged || tree!==value.tree;
-      if (!changed && !tr.selection && !refreshing && !invalidating) return value;
+      if (!changed && !tr.selection && !refreshing && !invalidating && !tr.effects.some(effect=>effect.is(editCodeLanguage))) return value;
       const blocks=changed ? collect(state) : value.blocks;
-      const languageEdit=nextCodeLanguageEdit(value.languageEdit,tr,blocks);
+      const languageEdit=nextCodeLanguageEdit(value.languageEdit,tr);
       return {tree,blocks,epoch,languageEdit,decorations:compile(state,blocks,epoch,languageEdit),invalid:false};
     },
     provide: field=>EditorView.decorations.from(field, value=>value.decorations),

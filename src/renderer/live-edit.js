@@ -3,6 +3,7 @@ import { syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, keymap, ViewPlugin, WidgetType } from '@codemirror/view';
 import { cancelDetachedTableCell } from './table-cell-edit.js';
 import { inlineActivation, sourceTouched } from './live-syntax.js';
+import { codeBodyNavigation, codeBodyProtection, codeVirtualFocus } from './live-code-body.js';
 import { createRichBlockField, richBlockNavigation, richBlockCandidate, touchedLines, intersects, liveRefresh, liveInvalidateAssets } from './live-blocks.js';
 export { liveInvalidateAssets } from './live-blocks.js';
 
@@ -242,7 +243,8 @@ export function liveEditDecorations(view) {
         // Preserve literal source for constructs not safely representable as
         // inline decorations. Also don't decorate their descendants.
         if (name==='FencedCode'||name==='CodeBlock'||name==='Table'||/^SetextHeading/.test(name)) {
-          if (!richBlockCandidate(node,state) || intersects(node,active)) addRawLines(output,seen,node,view,viewport);
+          const candidate=richBlockCandidate(node,state);
+          if(!candidate?.codeFences&&(!candidate||intersects(node,active)))addRawLines(output,seen,node,view,viewport);
           return false;
         }
         if (['HTMLBlock','CommentBlock','ProcessingInstructionBlock',
@@ -431,12 +433,35 @@ const liveTheme = EditorView.theme({
   },
   '.cm-live-bullet': { color: '#626262', paddingRight: '0.15em' },
   '.cm-live-list-mark': { color: '#626262', fontVariantNumeric: 'tabular-nums' },
-  // Active code keeps its native highlighted body. Only the opening fence
-  // is replaced by a quiet, accessible language label on its own line.
+  // All complete top-level code bodies have the same geometry, focused or
+  // not. The small header and footer are structural projection only.
+  '.cm-line.cm-live-code-header, .cm-line.cm-live-code-header.cm-activeLine': {
+    background:'#f6f6f6', borderRadius:'6px 6px 0 0',padding:'3px 12px 0',
+    fontFamily:'system-ui,"Microsoft YaHei UI",sans-serif',fontSize:'12px',lineHeight:'1.8',color:'#747474',
+  },
+  '.cm-line.cm-live-code-body, .cm-line.cm-live-code-body.cm-activeLine': {
+    background:'#f6f6f6',padding:'0 12px',fontFamily:'"Cascadia Code", Consolas, monospace',
+    fontSize:'0.9em',lineHeight:'1.65',
+  },
+  '.cm-line.cm-live-code-footer, .cm-line.cm-live-code-footer.cm-activeLine': {
+    background:'#f6f6f6',borderRadius:'0 0 6px 6px',padding:'0 12px',fontSize:'0px',lineHeight:'8px',minHeight:'8px',
+  },
+  '.cm-line.cm-live-code-footer.cm-live-code-after, .cm-line.cm-live-code-footer.cm-live-code-after.cm-activeLine': {
+    background:'linear-gradient(#f6f6f6 0 8px,#fff 8px)',borderRadius:'0',padding:'8px 2px 0',
+    fontSize:'16px',lineHeight:'1.7',
+  },
+  '.cm-line.cm-live-code-empty, .cm-line.cm-live-code-empty.cm-activeLine': {
+    background:'#f6f6f6',borderRadius:'0 0 6px 6px',padding:'0 12px 8px',
+    fontSize:'0.9em',lineHeight:'1.65',
+  },
+  '.cm-live-code-add-body': {font:'inherit',fontSize:'12px',color:'#777',background:'transparent',
+    border:'0',padding:'0',cursor:'pointer'},
+  '.cm-live-code-add-body:hover': {textDecoration:'underline',color:'#444'},
+  '.cm-live-code-continue': {fontSize:'12px',fontFamily:'inherit',opacity:'0.75'},
   '.cm-live-code-language': {
     fontFamily:'system-ui,"Microsoft YaHei UI",sans-serif',fontSize:'12px',fontWeight:'500',
     lineHeight:'inherit',color:'#747474',background:'transparent',border:'0',
-    borderRadius:'3px',padding:'0 4px',maxWidth:'100%',textOverflow:'ellipsis',
+    borderRadius:'3px',padding:'0',maxWidth:'100%',textOverflow:'ellipsis',
     overflow:'hidden',whiteSpace:'nowrap',cursor:'pointer',verticalAlign:'baseline',
   },
   '.cm-live-code-language:hover': {background:'transparent',color:'#494949',textDecoration:'underline'},
@@ -446,6 +471,6 @@ const liveTheme = EditorView.theme({
 /** Mount via a Compartment. Removing it never alters source or history. */
 export function liveEditExtension(interaction={}) {
   const field=createRichBlockField(interaction);
-  return [liveTheme,field,richBlockNavigation(field),keymap.of([{key:'Escape',run:cancelDetachedTableCell}]),
+  return [liveTheme,field,codeBodyProtection(field,interaction),codeBodyNavigation(field),codeVirtualFocus,richBlockNavigation(field),keymap.of([{key:'Escape',run:cancelDetachedTableCell}]),
     livePlugin,EditorView.editorAttributes.of({class:'cm-live-edit'})];
 }

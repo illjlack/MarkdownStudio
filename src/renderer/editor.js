@@ -17,6 +17,7 @@ import {
 } from '@codemirror/commands';
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { liveEditExtension, liveInvalidateAssets, liveMathGrammar } from './live-edit.js';
+import { focusVirtualCodeInsertion } from './live-code-body.js';
 import { tableCellInputPending, isTableCellEditing, finishTableCell, focusActiveTableCell, destroyTableCellManager } from './table-cell-edit.js';
 
 // Markdown is the canonical document. Loading another file resets the previous
@@ -79,14 +80,17 @@ const phrases = EditorState.phrases.of({
 });
 
 function replaceRange(view, from, to, insert, selectStart, selectEnd = selectStart) {
-  view.dispatch({
+  const transaction=view.state.update({
     changes: { from, to, insert },
     selection: EditorSelection.single(from + selectStart, from + selectEnd),
     annotations: isolateHistory.of('full'),
     userEvent: 'input.format',
     scrollIntoView: true,
   });
-  return true;
+  // A protected structural boundary can reject an explicit format/insert.
+  // Never tell the caller (e.g. asset insertion) a filtered no-op succeeded.
+  view.dispatch(transaction);
+  return transaction.docChanged || !!transaction.selection;
 }
 
 function wrapInline(view, left, right, fallback) {
@@ -403,6 +407,16 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
   });
   view = new EditorView({ state: createState(''), parent: container });
 
+  function normalizeProjectedCaret(){
+    if(!liveEnabled)return;
+    const selection=view.state.selection;
+    // A fresh CodeMirror state starts at offset 0. If that's a hidden code
+    // opener, put its caret in native code text before typing/IME starts.
+    // An explicit document end remains the outside insertion position.
+    const tr=view.state.update({selection,
+      userEvent:selection.main.empty&&selection.main.head===view.state.doc.length?'select.codeBoundary':'select.codeProjection'});
+    if(!tr.newSelection.eq(selection))view.dispatch(tr);
+  }
   function requireAlive() {
     if (destroyed) throw new Error('Markdown editor has been destroyed');
   }
@@ -452,8 +466,9 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
       const state=snapshot.state.update({effects}).state;
       invalidatePending(state.doc.toString());
       view.setState(state);
+      if(snapshot.live!==liveEnabled)normalizeProjectedCaret();
       view.dispatch({effects: snapshot.scroll});
-      notifySelection(state);
+      notifySelection(view.state);
       return true;
     },
     moveCursorToPoint(clientX,clientY) {
@@ -484,6 +499,7 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
       if (!preserveHistory) {
         // New file, new history: Ctrl+Z must never restore another file.
         view.setState(createState(next));
+        normalizeProjectedCaret();
         notifySelection(view.state);
       } else if (view.state.doc.toString() !== next) {
         // Same-file replacement is an isolated undoable change. It does not
@@ -505,6 +521,7 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
       if (!settleInput()) return false;
       view.dispatch({ effects: liveMode.reconfigure(next ? liveExtensions : []) });
       liveEnabled = next;
+      normalizeProjectedCaret();
       return true;
     },
     isLiveEdit() {
@@ -520,12 +537,13 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     },
     focus() {
       requireAlive();
-      if (!focusActiveTableCell(view)) view.focus();
+      if (!focusActiveTableCell(view)&&!focusVirtualCodeInsertion(view)) view.focus();
     },
     undo() {
       requireAlive();
       if (!settleInput()) return false;
       const changed = undo(view);
+      normalizeProjectedCaret();
       view.focus();
       return changed;
     },
@@ -533,6 +551,7 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
       requireAlive();
       if (!settleInput()) return false;
       const changed = redo(view);
+      normalizeProjectedCaret();
       view.focus();
       return changed;
     },

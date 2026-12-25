@@ -230,8 +230,9 @@ async function main(){
     // Mermaid, table, local image and explicit attachment. No source rewrite.
     await goto(1);
     await ready('math-inline');
-    await ready('fenced-code');
-    assert.equal(await rich('fenced-code').locator('.hljs-keyword').textContent(),'const');
+    await page.locator('.cm-live-code-body').first().waitFor({state:'visible'});
+    assert.equal(await page.locator('.cm-live-code-language').textContent(),'js');
+    assert.equal(await page.locator('.cm-live-code-body').first().innerText(),'const answer = 42;');
     await ready('table');
     assert.equal(await rich('table').locator('td').first().textContent(),'x');
     await goto(lineOf('中文输入'));
@@ -275,29 +276,32 @@ async function main(){
     assert(keyword.some(x=>x.text==='const'&&x.color!=='rgb(32, 33, 36)'),JSON.stringify(keyword));
     await goto(codeLine-2);
     await page.keyboard.press('ArrowDown');
-    assert(((await page.evaluate(()=>selections.at(-1))).line)>=codeLine-1);
-    assert.equal(await rich('fenced-code').count(),0,'ArrowDown into hidden code reveals source');
+    assert.equal((await page.evaluate(()=>selections.at(-1))).line,codeLine);
+    assert.equal(await rich('fenced-code').count(),0,'code remains native on entering');
     await goto(codeLine+2);
     await page.keyboard.press('ArrowUp');
-    assert.equal(await rawLine(codeLine+1),'```','ArrowUp reveals closing source fence');
+    assert.equal((await page.evaluate(()=>selections.at(-1))).line,codeLine);
+    assert.equal(await rawLine(codeLine+1),'','ArrowUp skips structural closing fence');
     await goto(codeLine-2);
     await page.keyboard.press('ArrowRight');
-    assert.equal(await rawLine(codeLine-1),'```js','ArrowRight reveals opening source fence');
+    assert.equal(await rawLine(codeLine-1),'js','ArrowRight skips structural opening fence');
     await goto(codeLine-2);
-    // Range extension into a hidden block must expose its original lines and
-    // copy the exact selected substring, not the highlighted DOM.
-    await page.keyboard.press('Shift+ArrowDown');
-    assert.equal(await rich('fenced-code').count(),0);
+    // A cross-boundary selection copies exact canonical bytes without
+    // exposing fence text. A partial Delete must not orphan a delimiter.
     await page.keyboard.press('Shift+ArrowDown');
     await page.keyboard.press('Shift+End');
     const selectedRange=await selection();
     const selectedSource=fixture.slice(selectedRange.from,selectedRange.to);
     assert(selectedSource.includes('```js')&&selectedSource.includes('const answer'));
+    assert.equal(await rawLine(codeLine-1),'js');
     await page.keyboard.press('Control+c');
     assert.equal(await page.evaluate(()=>copied), selectedSource);
-    const removed=fixture.slice(0,selectedRange.from)+fixture.slice(selectedRange.to);
     await page.keyboard.press('Delete');
-    assert.equal(await getText(),removed,'Delete across previously collapsed source');
+    assert.equal(await getText(),fixture,'partial deletion cannot orphan a fence');
+    const wholeCode=fixture.indexOf('```js'),wholeEnd=fixture.indexOf('```',wholeCode+3)+3;
+    await page.evaluate(({from,to})=>view.dispatch({selection:{anchor:from,head:to}}),{from:wholeCode,to:wholeEnd});
+    await page.keyboard.press('Delete');
+    assert.equal(await getText(),fixture.slice(0,wholeCode)+fixture.slice(wholeEnd),'whole code block deletion');
     await page.evaluate(()=>editor.undo());
     assert.equal(await getText(),fixture);
     await goto(1);

@@ -3,13 +3,13 @@ import { syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, keymap, WidgetType } from '@codemirror/view';
 import { renderReadonlyBlock, disposeRenderedContent } from './preview.js';
 import { installTableCells, detachTableCells, finishTableCell } from './table-cell-edit.js';
-import { inlineActivation, sourceTouched } from './live-syntax.js';
+import { inlineActivation } from './live-syntax.js';
+import { renderCodeBody, nextCodeLanguageEdit, mapCodeFences } from './live-code-body.js';
 import { ActiveDiagramPreview } from './active-diagram-preview.js';
 
 // The editor's Markdown text remains authoritative. Rich inactive blocks are
 // disposable decorations, not HTML-backed editable surfaces. A standalone
-// block reveals its native source when touched by the caret/selection. The
-// active fenced-code presentation hides only untouched fence characters.
+// block reveals its native source when touched by the caret/selection. Complete supported fenced code is projected as native body text at all times.
 export const liveRefresh = StateEffect.define();
 export const liveInvalidateAssets = StateEffect.define();
 const MAX_BLOCK_CHARS = 128 * 1024;
@@ -90,10 +90,9 @@ export function richBlockCandidate(node, state) {
     const info = kids.find(child => child.name === 'CodeInfo');
     const language = info ? doc.sliceString(info.from, info.to).trim().split(/\s+/)[0] : '';
     kind = language.toLowerCase() === 'mermaid' ? 'mermaid' : 'fenced-code';
-    // Only complete, top-level fenced blocks with a physical body line get
-    // the quiet active code header. Never hide newlines, inferred delimiters,
-    // empty blocks without a body line, or the Mermaid input fence.
-    if (kind === 'fenced-code' && last.number > first.number + 1 &&
+    // Complete top-level code sections use the native code body projection;
+    // no inferred delimiters, no special treatment of Mermaid input fences.
+    if (kind === 'fenced-code' && last.number > first.number &&
         doc.lineAt(open.from).number === first.number &&
         doc.lineAt(close.from).number === last.number &&
         (!info || doc.lineAt(info.from).number === first.number) &&
@@ -101,8 +100,9 @@ export function richBlockCandidate(node, state) {
       const label = language.length > 80 ? language.slice(0, 80) + '…' : language || '代码';
       codeFences = {
         open: { from:first.from, to:first.to, source:doc.sliceString(first.from,first.to),
-          target:info?.from ?? open.to, label },
-        close: { from:last.from, to:last.to },
+          target:info?.from ?? open.to, markEnd:open.to, fenceChar:doc.sliceString(open.from,open.from+1), label },
+        close: { from:last.from, to:last.to }, bodyFrom:first.to+1,
+        bodyTo:Math.max(first.to+1,last.from-1),empty:last.number===first.number+1,
       };
     }
   } else if (node.name === 'Table') {
@@ -145,60 +145,6 @@ function quickSourcePosition(block) {
     return from+at;
   }
   return from;
-}
-
-// A small label on the original opening line, not a second editable
-// surface. Both physical newlines and every original source byte remain
-// in EditorState.doc. Accessing either fence via the source selection
-// reveals it; clicking this label enters the actual opening fence.
-class CodeLanguageHeader extends WidgetType {
-  constructor(header, interaction, epoch) {
-    super();
-    this.header=header;
-    this.interaction=interaction;
-    this.epoch=epoch;
-    this.scope=scopeOf(interaction);
-  }
-  eq(other) {
-    const a=this.header, b=other?.header;
-    return other instanceof CodeLanguageHeader && this.epoch===other.epoch &&
-      Object.is(this.scope,other.scope) && this.interaction===other.interaction &&
-      a.from===b.from && a.to===b.to && a.target===b.target &&
-      a.source===b.source && a.label===b.label;
-  }
-  toDOM(view) {
-    const button=view.dom.ownerDocument.createElement('button');
-    button.type='button';
-    button.className='cm-live-code-language';
-    button.textContent=this.header.label;
-    button.title='编辑代码块语言及原始围栏';
-    button.setAttribute('aria-label','代码语言：'+this.header.label+'，编辑原始围栏');
-    button.setAttribute('contenteditable','false');
-    button.addEventListener('mousedown',event=>{
-      if(event.button===0)event.preventDefault();
-    });
-    button.addEventListener('click',event=>{
-      event.preventDefault();event.stopPropagation();
-      const {from,to,source,target}=this.header;
-      if(view.composing||view.compositionStarted||this.interaction.isComposing?.()||
-         this.interaction.destroyed?.()||!Object.is(this.scope,scopeOf(this.interaction))||
-         !finishTableCell(view,{focus:false})||view.state.doc.sliceString(from,to)!==source)return;
-      view.dispatch({selection:EditorSelection.cursor(target,1),scrollIntoView:true,userEvent:'select.pointer'});
-      view.focus();
-    });
-    return button;
-  }
-  ignoreEvent(){return true;}
-}
-const hiddenClosingFence=Decoration.replace({inclusive:false});
-function renderActiveCodeFences(ranges,block,state,interaction,epoch) {
-  if(!block.codeFences)return;
-  const {open,close}=block.codeFences;
-  if(!sourceTouched(open,state.selection)){
-    ranges.push(Decoration.replace({widget:new CodeLanguageHeader(open,interaction,epoch),inclusive:false})
-      .range(open.from,open.to));
-  }
-  if(!sourceTouched(close,state.selection))ranges.push(hiddenClosingFence.range(close.from,close.to));
 }
 
 class RichBlock extends WidgetType {
@@ -360,14 +306,14 @@ function collect(state) {
 }
 
 export function createRichBlockField(interaction) {
-  function compile(state, blocks, epoch) {
+  function compile(state, blocks, epoch, languageEdit) {
     const active = touchedLines(state);
     const revealInline = inlineActivation(state,syntaxTree(state));
     const ranges = [];
     for (const block of blocks) {
+      if(block.codeFences){renderCodeBody(ranges,block,state,interaction,epoch,languageEdit);continue;}
       if(block.inline ? revealInline(block,true) : intersects(block,active)){
         const selected=state.selection.main;
-        if(block.kind==='fenced-code')renderActiveCodeFences(ranges,block,state,interaction,epoch);
         // While editing one closed Mermaid unit, append a zero-length
         // preview *after* its last source line. This is not a replacement:
         // the complete fence remains native editable Markdown. Selections
@@ -391,7 +337,7 @@ export function createRichBlockField(interaction) {
   return StateField.define({
     create(state) {
       const blocks = collect(state);
-      return { tree:syntaxTree(state), blocks, epoch:0, decorations:compile(state,blocks,0), invalid:false };
+      return { tree:syntaxTree(state), blocks, epoch:0, languageEdit:null, decorations:compile(state,blocks,0,null), invalid:false };
     },
     update(value,tr) {
       const state=tr.state;
@@ -402,13 +348,20 @@ export function createRichBlockField(interaction) {
       // parses. Never replace/recreate the active composition DOM in this
       // period. Mapping existing inactive ranges is all that is needed.
       if (interaction.isComposing?.() || tr.isUserEvent('input.type.compose')) {
-        return {...value, epoch, invalid:true, decorations:tr.docChanged ? value.decorations.map(tr.changes) : value.decorations};
+        // Keep the exact body boundaries current for successive native IME
+        // updates, while avoiding any re-render of its composing DOM.
+        const blocks=tr.docChanged?value.blocks.map(block=>block.codeFences?{...block,
+          from:tr.changes.mapPos(block.from,-1),to:tr.changes.mapPos(block.to,1),
+          codeFences:mapCodeFences(block.codeFences,tr.changes)}:block):value.blocks;
+        return {...value, blocks, epoch, languageEdit:value.languageEdit==null?null:tr.changes.mapPos(value.languageEdit,-1), invalid:true,
+          decorations:tr.docChanged ? value.decorations.map(tr.changes) : value.decorations};
       }
       const tree=syntaxTree(state);
       const changed=value.invalid || tr.docChanged || tree!==value.tree;
       if (!changed && !tr.selection && !refreshing && !invalidating) return value;
       const blocks=changed ? collect(state) : value.blocks;
-      return {tree,blocks,epoch,decorations:compile(state,blocks,epoch),invalid:false};
+      const languageEdit=nextCodeLanguageEdit(value.languageEdit,tr,blocks);
+      return {tree,blocks,epoch,languageEdit,decorations:compile(state,blocks,epoch,languageEdit),invalid:false};
     },
     provide: field=>EditorView.decorations.from(field, value=>value.decorations),
   });
@@ -431,7 +384,7 @@ export function richBlockNavigation(field) {
     const target=line.number+direction;
     if(target<1||target>state.doc.lines)return false;
     const active=touchedLines(state);
-    const block=state.field(field).blocks.find(candidate=>!candidate.inline&&
+    const block=state.field(field).blocks.find(candidate=>!candidate.inline&&!candidate.codeFences&&
       state.doc.lineAt(direction>0?candidate.from:candidate.to).number===target&&
       !intersects(candidate,active));
     if(!block)return false;

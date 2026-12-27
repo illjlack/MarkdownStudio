@@ -33,3 +33,7 @@ Retire this workaround when a pinned published upstream release has an equivalen
 The live editor keeps both boundary positions of each rich block replacement noninclusive. Native DOM reconciliation traversing an inclusive block widget can omit its following physical blank line; the noninclusive configuration keeps the original line separators. Regression tests compare the entire Markdown source, not just a newly inserted marker.
 
 Chromium also emits a cancelable, non-composing `beforeinput` of type `insertText` with an exact multiline data payload, which otherwise can collapse the leading inserted newline at an existing trailing empty source line, even in plain source mode. The editor handles only that committed multiline input as a normal CodeMirror replacement transaction; if a browser supplies target ranges they must match the current selection. Ordinary key input, Enter, paste, drop, deletion, spellcheck/replacement input and IME composition remain on the normal CodeMirror paths.
+
+## ELK layout source code
+
+The source code for [elkjs 0.9.3](https://github.com/kieler/elkjs/tree/a8304cf79fde75bc2ab1a89d28320f53f8637436) and the [Eclipse Layout Kernel](https://github.com/eclipse/elk) is available under the Eclipse Public License 2.0.

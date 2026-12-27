@@ -991,13 +991,22 @@ async function makeHost(dir,page){
     await until(async()=>await status.textContent()==='已保存','actual Markdown save');
     assert.equal(await status.getAttribute('data-unsaved'),'false');
   });
-  await step('diagram feedback does not shift the drawing or pollute copied SVG',async()=>{
+  await step('grouped diagram keeps open arrows and copy feedback does not shift or pollute SVG',async()=>{
     const size=page.viewportSize();
-    await toSource(['# 检查','',F+'mermaid','flowchart LR','A[开始] --> B[复核] --> C[结束]',F].join('\n'));
+    await toSource(['# 检查','',F+'mermaid','%% 复核','graph LR','subgraph Stage[编辑区]',
+      'A[草稿] <--> B[复核]','end','B --> C[归档]',F].join('\n'));
     await page.locator('#mds-mode-reading').click();
     const figure=page.locator('#mds-preview[data-render-state=ready] figure.diagram');
     const bar=figure.locator('.mds-diagram-actions');
     await bar.waitFor();
+    // Follow the rewritten SVG references, including the webview theme overrides.
+    const arrows=await figure.locator('svg path.flowchart-link[marker-start]').evaluate(edge=>
+      ['marker-start','marker-end'].map(attr=>{
+        const id=edge.getAttribute(attr).match(/#([^)'"]+)/)[1];
+        const path=edge.ownerSVGElement.getElementById(id).querySelector('path');
+        return getComputedStyle(path).fill;
+      }));
+    assert.deepEqual(arrows,['none','none']);
     for(const width of [320,390,740]){
       await page.setViewportSize({width,height:710});
       const rects=await bar.locator('button').evaluateAll(items=>items.map(b=>[b.offsetTop,b.offsetWidth,b.getAttribute('aria-label'),b.title]));

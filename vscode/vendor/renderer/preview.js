@@ -3,7 +3,7 @@ import DOMPurify from "dompurify";
 import katex from "katex";
 import hljs from "highlight.js/lib/common";
 import footnote from "markdown-it-footnote";
-import mermaid from "mermaid";
+import {MAX_DIAGRAM, renderDiagram, roundOrthogonalPath} from "../../../shared/renderer/mermaid-layout.js";
 import "katex/dist/katex.min.css";
 import "../../../shared/renderer/reading.css";
 
@@ -11,7 +11,6 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => (
   { "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]
 ));
 const MAX_MATH = 10000;
-const MAX_DIAGRAM = 60000;
 const MAX_SVG = 2_500_000;
 const MAX_IMAGE_DATA = 28_000_000;
 // 32 MiB decoded hard cap; normal preview resolver may return tooLarge earlier.
@@ -84,7 +83,6 @@ const latestRender = new WeakMap();
 let renderSerial = 0;
 let diagramSerial = 0;
 let renderQueue = Promise.resolve();
-let mermaidStarted = false;
 
 // Store neutral sanitized SVG, not live DOM nodes; bounded LRU.
 const graphCache = new Map();
@@ -336,35 +334,6 @@ md.renderer.rules.table_open = (tokens,i,opts,env,self) => (
 );
 md.renderer.rules.table_close = (tokens,i,opts,env,self) => self.renderToken(tokens,i,opts)+'</div>\n';
 
-function initMermaid() {
-  if (mermaidStarted) return;
-  mermaid.initialize({
-    startOnLoad:false, securityLevel:"strict", theme:"base", htmlLabels:false,
-    suppressErrorRendering:true, maxTextSize:MAX_DIAGRAM, maxEdges:500,
-    fontFamily:"Arial, Microsoft YaHei, PingFang SC, sans-serif",
-    themeVariables:{
-      fontFamily:"Arial, Microsoft YaHei, PingFang SC, sans-serif",fontSize:"14px",
-      primaryColor:"#f3f3f3",primaryBorderColor:"#d0d0d0",primaryTextColor:"#414141",
-      lineColor:"#777777",clusterBkg:"#fafafa",clusterBorder:"#d0d0d0",
-      edgeLabelBackground:"#fcfcfc",tertiaryColor:"#fafafa"
-    },
-    flowchart:{htmlLabels:false,nodeSpacing:22,rankSpacing:43,curve:"stepBefore",
-      padding:16,diagramPadding:6,wrappingWidth:190,useMaxWidth:false},
-    themeCSS:[
-      ".node .basic.label-container {rx:16px;ry:16px;stroke-width:1px}",
-      ".node text {font-size:14px;font-weight:600;fill:#414141}",
-      '.node tspan[font-weight="normal"] {font-weight:600}',
-      ".edgeLabels text {font-size:13px;font-weight:600;fill:#414141}",
-      '.edgeLabels tspan[font-weight="normal"] {font-weight:600}',
-      ".edgeLabel .label rect.background {opacity:1;rx:13px;ry:13px;fill:#fcfcfc;stroke:#dbdbdb;stroke-width:1px}",
-      ".cluster-label text {font-size:14px;fill:#252525}",
-      ".edgePaths .flowchart-link {stroke-linecap:round;stroke-linejoin:round}",
-      ".marker {fill:#777777;stroke:#777777}"
-    ].join("\n")
-  });
-  mermaidStarted = true;
-}
-
 // Reject untrusted config and resource directives before Mermaid creates active DOM.
 function cssDecoded(value) {
   return value.replace(/\/\*[\s\S]*?\*\//g,"")
@@ -395,32 +364,6 @@ function preflightGraph(source) {
     throw new Error("流程图包含外部资源或交互链接，离线预览不予加载");
   }
   return text;
-}
-// Adapted from the independently implemented prior offline renderer.
-// Preserve endpoints, line styles, labels, topology; round only orthogonal elbows.
-export function roundOrthogonalPath(path) {
-  const d = path.getAttribute("d") || "";
-  if (!d.startsWith("M") || !/^[ML0-9eE+., -]+$/.test(d)) return;
-  const n = (d.match(/[+-]?(?:[0-9]*[.])?[0-9]+(?:[eE][+-]?[0-9]+)?/g)||[]).map(Number);
-  if (n.length<6 || n.length%2 || !n.every(Number.isFinite)) return;
-  const pts = [];
-  for (let i=0;i<n.length;i+=2) {
-    const p=[n[i],n[i+1]], k=pts.at(-1);
-    if(!k || p[0]!==k[0] || p[1]!==k[1]) pts.push(p);
-  }
-  if (pts.length<3 || pts.some((p,i)=>i>0 && p[0]!==pts[i-1][0] && p[1]!==pts[i-1][1])) return;
-  const f=p=>p.map(v=>Math.round(v*1000)/1000).join(",");
-  let route="M"+f(pts[0]);
-  for(let i=1;i<pts.length-1;i++) {
-    const [a,b,c]=[pts[i-1],pts[i],pts[i+1]];
-    if((a[0]===b[0]&&b[0]===c[0])||(a[1]===b[1]&&b[1]===c[1])) {route+="L"+f(b);continue;}
-    const l1=Math.hypot(a[0]-b[0],a[1]-b[1]),l2=Math.hypot(c[0]-b[0],c[1]-b[1]);
-    const r=Math.min(6,l1/2,l2/2);
-    const before=[b[0]+(a[0]-b[0])*r/l1,b[1]+(a[1]-b[1])*r/l1];
-    const after=[b[0]+(c[0]-b[0])*r/l2,b[1]+(c[1]-b[1])*r/l2];
-    route+="L"+f(before)+"Q"+f(b)+" "+f(after);
-  }
-  path.setAttribute("d",route+"L"+f(pts.at(-1)));
 }
 function parseSvg(text) {
   if (typeof text !== "string" || text.length > MAX_SVG) throw new Error("SVG 超出大小限制");
@@ -540,20 +483,19 @@ function uniqueSvg(record) {
   return document.importNode(svg,true);
 }
 function getDiagram(source, current) {
-  const validated = preflightGraph(source); const key = "mermaid-11.17.2:reading-v1:"+validated;
+  const validated = preflightGraph(source); const key = "mermaid-11.17.2:reading-v2:"+validated;
   const cached = cacheGet(key);
   if(cached) return Promise.resolve(cached);
   const task = renderQueue.then(async () => {
     if(!current()) return null;
     const again=cacheGet(key);if(again)return again;
-    initMermaid();
     const id="mdg-render-"+(++diagramSerial);
     const host=document.createElement("div");
     host.style.cssText="position:fixed;left:-100000px;top:0;width:1200px;visibility:hidden;pointer-events:none";
     host.setAttribute("aria-hidden","true");
     document.body.appendChild(host);
     try {
-      const r = await mermaid.render(id,validated,host);
+      const r = await renderDiagram(id,validated,host);
       const record=sanitizeSvg(r.svg);
       cachePut(key,record);
       return record;

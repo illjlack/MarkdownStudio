@@ -91,6 +91,7 @@ body:is(.vscode-high-contrast,.vscode-high-contrast-light){
 }
 #mds-main .diagram svg.flowchart .flowchart-link:not([style*="stroke:"]){stroke:var(--mds-muted)!important}
 #mds-main .diagram svg.flowchart marker path{fill:var(--mds-muted)!important;stroke:var(--mds-muted)!important}
+#mds-main .diagram svg.flowchart marker path.mds-open-arrow{fill:none!important}
 body:is(.vscode-dark,.vscode-high-contrast) :is(.diagram>svg:not(.flowchart),.mds-zoom-body img){
   filter:invert(1) hue-rotate(180deg);
 }

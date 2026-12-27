@@ -3,7 +3,7 @@
   "displayName": "Markdown Studio — 即时编辑",
   "publisher": "mds-local",
   "description": "在 VS Code 里即时编辑 Markdown。跟随编辑器主题，支持表格、代码高亮、Mermaid 流程图、公式与离线阅读。",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "private": true,
   "engines": {
     "vscode": "^1.95.0"
@@ -121,6 +121,7 @@
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.4",
     "@lezer/highlight": "1.2.5",
+    "@mermaid-js/layout-elk": "0.2.2",
     "dompurify": "3.5.2",
     "highlight.js": "11.13.0",
     "katex": "0.19.1",

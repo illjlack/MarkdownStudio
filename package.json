@@ -1,6 +1,6 @@
 {
   "name": "markdown-studio",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "description": "Offline Windows-first Markdown editor with a clean reading renderer",
   "private": true,
   "main": "src/main.cjs",
@@ -31,6 +31,7 @@
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.4",
+    "@mermaid-js/layout-elk": "0.2.2",
     "dompurify": "3.5.2",
     "highlight.js": "11.13.0",
     "katex": "0.19.1",

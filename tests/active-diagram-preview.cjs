@@ -179,6 +179,29 @@ async function screenshot(page,name){
   assert.ok(!(await active.locator('svg').textContent()).includes('Version7'));
   console.log('PASS multiple Mermaid blocks and document scopes remain independent');
 
+  const layers='flowchart TD\n  subgraph Stage[编辑区]\n    A[草稿] -->|送审| B[校对]\n  end\n  B --> C((归档))';
+  await replaceFirst(layers);await waitReady('草稿');
+  const revised=layers.replace('草稿','修订稿');
+  await replaceFirst(revised);await waitReady('修订稿');
+  const layout=await active.locator('figure.diagram>svg').evaluate(svg=>{
+    const nodes=[...svg.querySelectorAll('g.node')];
+    const node=label=>nodes.find(n=>n.textContent.includes(label));
+    const [draft,review,last]=['修订稿','校对','归档'].map(node);
+    return {
+      layered:draft.getBoundingClientRect().bottom<review.getBoundingClientRect().top&&
+        review.getBoundingClientRect().bottom<last.getBoundingClientRect().top,
+      padded:draft.querySelector('rect.label-container').getBBox().height>=60,
+      circle:!!last.querySelector('circle'),
+      edges:svg.querySelectorAll('path.flowchart-link').length,
+      label:svg.querySelector('.edgeLabels')?.textContent.trim()
+    };
+  });
+  assert.deepEqual(layout,{layered:true,padded:true,circle:true,edges:2,label:'送审'});
+  assert.equal(await text(),docOf(revised));
+  await replaceFirst('sequenceDiagram\n  Alice->>Bob: ReviewRequest');await waitReady('ReviewRequest');
+  assert(await active.locator('svg .actor').count());
+  console.log('PASS edits preserve layered groups, padded nodes and labels without changing sequence diagrams');
+
   // Real browser insertText changes the active fence body (not just a
   // programmatic CM transaction). Both surrounding blank lines remain exact.
   await prepare(base,firstBody(base)+5);await waitReady('FirstGood');

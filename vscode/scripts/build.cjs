@@ -37,7 +37,7 @@ async function main(){
     }catch{}
   }
   notices.push('\n=== Known compatibility patch ===\n'+await fs.readFile(path.join(root,'docs','third-party-patches.md'),'utf8'));
-  await fs.writeFile(path.join(root,'THIRD_PARTY_LICENSES.txt'),notices.join('\n'));
+  await fs.writeFile(path.join(root,'THIRD_PARTY_LICENSES.txt'),notices.join('\n').replace(/\r\n/g,'\n'));
   console.log('Markdown Studio extension build complete.');
 }
 main().catch(err=>{console.error(err);process.exitCode=1});

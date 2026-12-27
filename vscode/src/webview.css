@@ -1,0 +1,355 @@
+/* VS Code updates these tokens without remounting the document. */
+:root{background:var(--vscode-editor-background,#fff);font:14px/1.5 var(--vscode-font-family,"Segoe UI",sans-serif)}
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0!important;padding:0!important;width:100%;height:100%;min-width:0;overflow:hidden}
+body{
+  --mds-bg:var(--vscode-editor-background,#fff);
+  --mds-fg:var(--vscode-editor-foreground,#242424);
+  --mds-mono:var(--vscode-editor-font-family,"Cascadia Code",Consolas,"Microsoft YaHei UI",monospace);
+  --mds-muted:var(--vscode-descriptionForeground,color-mix(in srgb,var(--mds-fg) 75%,var(--mds-bg)));
+  --mds-subtle:color-mix(in srgb,var(--mds-fg) 7%,var(--mds-bg));
+  --mds-code:var(--vscode-textCodeBlock-background,var(--mds-subtle));
+  --mds-border:var(--vscode-contrastBorder,color-mix(in srgb,var(--mds-fg) 22%,var(--mds-bg)));
+  --mds-panel:var(--vscode-editorWidget-background,var(--mds-bg));
+  --mds-input:var(--vscode-input-background,var(--mds-bg));
+  --mds-input-fg:var(--vscode-input-foreground,var(--mds-fg));
+  --mds-focus:var(--vscode-focusBorder,#007acc);
+  --mds-caret:var(--vscode-editorCursor-foreground,var(--mds-fg));
+  --mds-error:var(--vscode-errorForeground,#b52323);
+  --mds-link:var(--vscode-textLink-foreground,#0066b8);
+  --mds-hover:var(--vscode-toolbar-hoverBackground,var(--mds-subtle));
+  --mds-keyword:#773b9d;--mds-string:#a31515;--mds-symbol:#145ca1;
+  --mds-number:#156957;--mds-type:#126367;
+  display:flex;flex-direction:column;color:var(--mds-fg);background:var(--mds-bg);color-scheme:light;
+}
+body:is(.vscode-dark,.vscode-high-contrast){
+  color-scheme:dark;
+  --mds-keyword:#ce91d1;--mds-string:#e9a985;--mds-symbol:#91d5ff;
+  --mds-number:#b5cea8;--mds-type:#64d6be;
+}
+body:is(.vscode-high-contrast,.vscode-high-contrast-light){
+  --mds-border:var(--vscode-contrastBorder,var(--mds-fg));
+  --mds-muted:var(--mds-fg);--mds-keyword:var(--mds-link);--mds-string:var(--mds-fg);
+  --mds-symbol:var(--mds-link);--mds-number:var(--mds-fg);--mds-type:var(--mds-link);
+}
+
+/* Workbench-only styles. The exported HTML retains its print palette. */
+[hidden]{display:none!important}
+#mds-main{position:relative;flex:1;min-height:0;min-width:0;display:flex;overflow:hidden;background:var(--mds-bg)}
+#mds-editor,#mds-reading{width:100%;height:100%;min-height:0;min-width:0;overflow:hidden;background:var(--mds-bg)}
+#mds-reading{position:absolute;inset:0;overflow:auto;contain:layout paint;outline:none}
+/* content-visibility alone still paints the full-size panel background. */
+#mds-reading[data-parked]{visibility:hidden;content-visibility:hidden;pointer-events:none}
+#mds-preview{background:var(--mds-bg)}
+#mds-main :is(.cm-scroller,.reading-content,h1,h2,h3,h4,h5,h6,blockquote,.diagram-error pre){color:var(--mds-fg)}
+#mds-main :is(.cm-live-link,a:not(.mds-attachment),.tok-url,.tok-link){color:var(--mds-link);text-decoration-color:currentColor}
+#mds-main :is(.reading-content pre,.reading-content :not(pre)>code,.mds-attachment,.mds-video video){
+  background:var(--mds-code);color:var(--mds-fg);
+}
+#mds-main :is(.reading-content pre,.md-task-box,th,td,hr,blockquote,.cm-live-active-diagram){border-color:var(--mds-border)}
+#mds-main :is(.md-task-box,.cm-live-active-diagram){background:var(--mds-bg);color:var(--mds-fg)}
+#mds-main :is(.md-task-box.checked,.mds-attachment:hover){background:var(--mds-hover)}
+#mds-main :is(figcaption,.diagram-placeholder,.md-image-placeholder,.mds-media-status,.mds-video-caption,
+ .mds-attachment[aria-disabled=true],.cm-live-active-diagram-status,.mds-diagram-status){color:var(--mds-muted)}
+#mds-main :is(.markdown-error,.diagram-error){background:var(--mds-subtle);border-color:var(--mds-error)}
+#mds-main :is(.missing-image,.math-error,.markdown-error,.diagram-error,.mds-status-error,
+ [data-render-state=error] .cm-live-active-diagram-status,.mds-video[data-asset-status=unavailable]){color:var(--mds-error)}
+#mds-main :is(input,textarea){caret-color:currentColor}
+#mds-main :is(.cm-live-code-language,.cm-live-edit-block,.cm-live-code-add-body):hover{color:var(--mds-link)}
+#mds-main :is(button,.cm-live-active-diagram-graph,.diagram>svg,.mds-attachment):focus-visible,
+#mds-footer button:focus-visible,#mds-conflict button:focus-visible,.mds-zoom-tools button:focus-visible{
+  outline:1px solid var(--mds-focus);outline-offset:1px;
+}
+
+/* Share one palette between Lezer and the reading renderer. */
+#mds-main :is(.tok-comment,.tok-meta,.hljs-comment,.hljs-quote){color:var(--mds-muted)}
+#mds-main :is(.tok-keyword,.tok-bool,.tok-atom,.hljs-keyword,.hljs-selector-tag,.hljs-literal){color:var(--mds-keyword)}
+#mds-main :is(.tok-number,.tok-literal,.hljs-number,.hljs-symbol,.hljs-bullet){color:var(--mds-number)}
+#mds-main :is(.tok-string,.tok-string2,.tok-deleted,.hljs-string,.hljs-regexp,.hljs-deletion){color:var(--mds-string)}
+#mds-main :is(.tok-definition,.tok-propertyName,.tok-variableName2,.hljs-title,.hljs-section,.hljs-function,.hljs-attribute,.hljs-variable,.hljs-tag){color:var(--mds-symbol)}
+#mds-main :is(.tok-typeName,.tok-namespace,.tok-className,.tok-inserted,.hljs-type,.hljs-addition){color:var(--mds-type)}
+#mds-main .tok-invalid{color:var(--mds-error)}
+#mds-main :is(.tok-strong,.tok-heading){font-weight:700}
+#mds-main .tok-emphasis{font-style:italic}
+#mds-main .tok-link{text-decoration:underline}
+
+/* Theme the live graph without rewriting its standalone SVG. */
+#mds-main figure{background:transparent}
+#mds-main .diagram svg.flowchart .node .label-container:not([style*="fill:"]){
+  fill:var(--mds-subtle)!important;stroke:var(--mds-border)!important;
+}
+#mds-main .diagram svg.flowchart :is(.cluster>rect,.edgeLabel rect.background){
+  fill:var(--mds-bg)!important;stroke:var(--mds-border)!important;
+}
+/* Mermaid puts an explicit label color on text, often above nested tspans. */
+#mds-main .diagram svg.flowchart text:not([style*="fill:"]){fill:var(--mds-fg)!important}
+#mds-main .diagram svg.flowchart tspan:not([style*="fill:"]){fill:inherit!important}
+/* Match the live graph's 80% floor until the reader explicitly chooses a size. */
+#mds-preview .diagram[data-mds-diagram-tools="auto"] > svg{
+  min-width:calc(var(--mds-natural-width) * .8);
+}
+#mds-main .diagram svg.flowchart .flowchart-link:not([style*="stroke:"]){stroke:var(--mds-muted)!important}
+#mds-main .diagram svg.flowchart marker path{fill:var(--mds-muted)!important;stroke:var(--mds-muted)!important}
+body:is(.vscode-dark,.vscode-high-contrast) :is(.diagram>svg:not(.flowchart),.mds-zoom-body img){
+  filter:invert(1) hue-rotate(180deg);
+}
+body .mds-zoom-dialog,body .mds-zoom-tools{
+  color:var(--mds-fg);background:var(--mds-bg);border-color:var(--mds-border);
+}
+body .mds-zoom-tools .mds-diagram-status{color:var(--mds-muted)}
+
+/* Use the host palette for controls, keeping the document background intact. */
+body {
+  --mds-hairline:var(--vscode-contrastBorder,color-mix(in srgb,var(--mds-fg) 14%,var(--mds-bg)));
+  --mds-accent:var(--vscode-textLink-foreground,var(--mds-fg));
+  --mds-tint:color-mix(in srgb,var(--mds-accent) 12%,var(--mds-bg));
+  --mds-ui:var(--vscode-font-family,"Segoe UI","Microsoft YaHei UI",sans-serif);
+}
+body:is(.vscode-high-contrast,.vscode-high-contrast-light){
+  --mds-hairline:var(--mds-border);
+}
+#mds-footer {
+  flex:none;display:flex;align-items:center;min-height:38px;
+  padding:4px 10px;gap:6px;border-top:1px solid var(--mds-hairline);
+  background:var(--mds-bg);color:var(--mds-muted);font:12px/1.5 var(--mds-ui);
+}
+#mds-footer [role=group] {
+  flex:none;display:flex;align-items:center;gap:2px;
+  border-right:1px solid var(--mds-hairline);padding-right:8px;margin-right:4px;
+}
+#mds-status{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#mds-status[data-unsaved=true] {color:var(--mds-fg)}
+#mds-status[data-unsaved=true]::before{
+  content:"";display:inline-block;width:6px;height:6px;vertical-align:2px;
+  border-radius:50%;margin-right:6px;background:var(--vscode-tab-activeModifiedBorder,var(--mds-accent));
+}
+#mds-status[data-error=true],body .mds-zoom-tools .mds-status-error{color:var(--mds-error)}
+#mds-position{font-variant-numeric:tabular-nums;white-space:nowrap;margin-right:5px}
+#mds-footer button,#mds-conflict button,body :is(.mds-diagram-actions,.mds-zoom-tools) button{
+  display:inline-flex;justify-content:center;align-items:center;gap:5px;
+  font:12px/1.4 var(--mds-ui);color:var(--mds-fg);height:27px;min-width:27px;
+  padding:0 7px;background:transparent;border:1px solid var(--vscode-contrastBorder,transparent);
+  border-radius:5px;white-space:nowrap;cursor:pointer;
+}
+.mds-icon::before {
+  content:"";flex:none;width:15px;height:15px;background:currentColor;
+  mask:var(--mds-icon) no-repeat center / contain;forced-color-adjust:none;
+}
+#mds-footer [role=group] button:not([aria-pressed=true]),#mds-footer>button {color:var(--mds-muted)}
+#mds-footer button:hover:not(:disabled),#mds-conflict button:hover,
+body :is(.mds-diagram-actions,.mds-zoom-tools) button:hover{
+  color:var(--mds-fg);background:var(--mds-hover);border-color:var(--vscode-contrastBorder,transparent);
+}
+#mds-footer button[aria-pressed=true],body :is(.mds-diagram-actions,.mds-zoom-tools) button[aria-pressed=true]{
+  background:var(--mds-tint);color:var(--mds-accent);
+  border-color:var(--vscode-contrastActiveBorder,transparent);
+}
+#mds-footer button:disabled{opacity:.55;cursor:default}
+
+/* Reserve the gap between actions for feedback. Keep every button visible
+   and the chart stationary throughout a copy or save, including at 320px. */
+body :is(.mds-diagram-actions,.mds-zoom-tools){
+  gap:2px;flex-wrap:nowrap;font:12px/1.4 var(--mds-ui);color:var(--mds-fg);
+}
+body .mds-diagram-actions{
+  z-index:1;padding:2px 0 5px;margin:0 0 10px;
+  border-bottom:1px solid var(--mds-hairline);
+}
+body .mds-zoom-tools{position:relative;padding:7px 9px}
+body :is(.mds-diagram-actions,.mds-zoom-tools) button{
+  color:var(--mds-muted);padding-inline:5px;gap:4px;font-variant-numeric:tabular-nums;
+}
+body :is(.mds-diagram-actions,.mds-zoom-tools) [data-mds-action=png]{margin-left:auto}
+body :is(.mds-diagram-actions,.mds-zoom-tools) button[aria-disabled=true]{opacity:.65;cursor:progress}
+body :is(.mds-diagram-actions,.mds-zoom-tools) .mds-diagram-status{
+  flex:1 1 0;min-width:0;display:block;text-align:center;
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+}
+body .mds-zoom-tools .mds-diagram-status.mds-status-error:not(:empty){color:var(--mds-error)}
+@media(max-width:600px){
+  #mds-footer{gap:2px;padding-inline:6px}
+  #mds-footer [role=group]{padding-right:5px;margin-right:3px}
+  #mds-footer [role=group] button{padding-inline:5px}
+  #mds-footer>button{font-size:0;gap:0;padding-inline:4px}
+}
+@media(max-width:540px){
+  #mds-position{display:none}
+  #mds-footer [role=group] button::before{display:none}
+  body .mds-zoom-tools{padding-inline:4px}
+}
+@media(max-width:355px){
+  #mds-footer [role=group] button{padding-inline:3px}
+  body :is(.mds-diagram-actions,.mds-zoom-tools) button{padding-inline:3px}
+  body .mds-zoom-tools button[data-mds-action=close]{margin:0}
+}
+@media(max-width:290px){
+  #mds-footer{flex-wrap:wrap}
+  #mds-status{order:1;flex-basis:100%}
+  #mds-footer [role=group]{margin-right:auto}
+  body :is(.mds-diagram-actions,.mds-zoom-tools){flex-wrap:wrap}
+}
+#mds-conflict{flex:0 0 auto;background:var(--mds-panel);padding:8px 16px;line-height:1.65;color:var(--mds-fg);border-bottom:1px solid var(--vscode-editorWarning-foreground,var(--mds-border))}
+#mds-conflict span{display:block;font-size:13px}
+#mds-conflict div{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+#mds-conflict button{border-color:var(--mds-border)}
+/* Use the same measure in the two rendered views. Only actual empty
+   paragraph lines shrink, never an empty line in a code fence. */
+#mds-main .cm-live-edit .cm-content,#mds-preview {
+  padding:28px clamp(16px,4vw,34px) 72px;
+}
+#mds-editor .cm-live-edit .cm-line:not([class*="cm-live-"]):has(>br:only-child) {
+  line-height:1.12;
+}
+#mds-preview :is(h1,h2,h3,h4) {
+  text-wrap:pretty;
+}
+#mds-main :is(.cm-line.cm-live-code-body,.cm-live-raw-line,pre code) {
+  tab-size:4; font-variant-ligatures:none; overflow-wrap:anywhere;
+}
+#mds-main .cm-live-code-body.cm-activeLine {
+  box-shadow:inset 2px 0 var(--mds-focus);
+}
+#mds-preview .md-code-block {
+  padding:6px 12px 8px; border:0; line-height:1.65;
+}
+#mds-preview .md-code-block code {
+  font-size:.9em; font-family:var(--mds-mono);
+}
+#mds-preview .md-code-block code[data-language]:not([data-language=text])::before {
+  display:block; content:attr(data-language); color:var(--mds-muted);
+  font:600 12px/1.8 var(--vscode-font-family,system-ui,sans-serif);
+  white-space:nowrap; text-overflow:ellipsis; overflow:hidden; margin-bottom:3px;
+}
+#mds-main .reading-content :is(td,th) {
+  padding:8px 11px; min-width:5.5em; vertical-align:middle;
+}
+#mds-main .reading-content th {
+  background:var(--mds-subtle); border-color:var(--mds-border);
+}
+#mds-main .reading-content th:first-child {border-top-left-radius:5px}
+#mds-main .reading-content th:last-child {border-top-right-radius:5px}
+/* Local covers move with the table, exposing a fixed shadow only on
+   edges with undisplayed columns. Native scrolling handles Shift+wheel. */
+#mds-main .reading-content .table-scroll {
+  overscroll-behavior-inline:contain;
+  --mds-table-edge:color-mix(in srgb,var(--mds-fg) 25%,transparent);
+  background:
+    linear-gradient(var(--mds-bg),var(--mds-bg)) left / 12px 100% no-repeat local,
+    linear-gradient(var(--mds-bg),var(--mds-bg)) right / 12px 100% no-repeat local,
+    linear-gradient(to right,var(--mds-table-edge),transparent) left / 12px 100% no-repeat,
+    linear-gradient(to left,var(--mds-table-edge),transparent) right / 12px 100% no-repeat;
+}
+
+/* Non-inclusive block replacements have an empty CM boundary either
+   side, in addition to any real blank lines. Compact only the inactive
+   boundary. Never remove a line or change the source caret geometry. */
+#mds-editor .cm-live-edit .cm-line:not([class*="cm-live-"]):has(>br:only-child):not(.cm-activeLine):has(+ .cm-live-rich-block[data-kind=table]),
+#mds-editor .cm-live-edit .cm-live-rich-block[data-kind=table] + .cm-line:not([class*="cm-live-"]):has(>br:only-child):not(.cm-activeLine){
+  line-height:4px;
+}
+#mds-editor .cm-live-rich-block[data-kind=table] {padding-block:2px}
+#mds-main [data-table-editing=direct] :is(td,th):hover:not(.cm-live-cell-active) {
+  background:var(--mds-hover);
+}
+#mds-main .reading-content .cm-live-cell-active {vertical-align:top}
+#mds-main .reading-content .cm-live-cell-input {text-align:inherit}
+#mds-main .cm-live-rich-block[data-table-editing=direct] .cm-live-edit-block {
+  margin-top:0; padding:2px 5px; color:var(--mds-muted);opacity:1;font-size:12px;
+}
+#mds-main .cm-live-rich-block[data-table-editing=direct]:hover .cm-live-edit-block {
+  opacity:1; color:var(--mds-link);
+}
+#mds-main :is(.cm-live-active-diagram-graph,.cm-live-rich-block[data-kind=mermaid] figure,.table-scroll){
+  scrollbar-width:thin;
+}
+@media (max-width:540px) {
+  #mds-main .cm-live-edit .cm-content,#mds-preview {padding:22px 15px 56px}
+  #mds-main :is(.cm-live-h1,h1){font-size:23px}
+  #mds-main :is(.cm-live-h2,h2){font-size:20px}
+  #mds-main :is(.cm-live-h3,h3){font-size:18px}
+  #mds-main .cm-live-edit,#mds-preview {font-size:15px}
+  #mds-main .reading-content :is(td,th) {padding:8px 7px}
+}
+
+/* Align search and replacement fields and keep actions in keyboard order. */
+#mds-editor .cm-panel.cm-search {
+  display:grid;grid-template-columns:minmax(112px,300px) repeat(3,max-content) repeat(3,max-content);
+  padding:9px 40px 9px 12px;gap:6px;align-items:center;font:13px/1.4 var(--mds-ui);
+}
+#mds-editor .cm-search > br{display:none}
+#mds-editor .cm-search :is(button,label,input.cm-textfield) {font:inherit;margin:0}
+#mds-editor .cm-search :is(button,input.cm-textfield) {
+  min-height:27px;border-radius:4px;padding:3px 7px;
+}
+#mds-editor .cm-search input.cm-textfield{width:100%;min-width:0;max-width:none;grid-column:1}
+#mds-editor .cm-search input.cm-textfield:focus{border-color:var(--mds-focus);outline:none}
+#mds-editor .cm-search label{display:inline-flex;gap:4px;align-items:center;white-space:nowrap;cursor:pointer;margin-left:4px}
+#mds-editor .cm-search label input{margin:0;accent-color:var(--mds-accent)}
+#mds-editor .cm-search button{cursor:pointer;color:var(--mds-fg)}
+#mds-editor .cm-search button[name=replaceAll]{grid-column:3/5}
+#mds-editor .cm-search button[name=close] {position:absolute;top:9px;right:7px;font:18px/1 var(--mds-ui);width:26px}
+#mds-editor .cm-search button:hover{background:var(--mds-hover)}
+@media(max-width:620px){
+  #mds-editor .cm-panel.cm-search {
+    grid-template-columns:max-content minmax(0,1fr) repeat(3,max-content);
+    padding:8px 35px 8px 8px;gap:5px;font-size:12px;
+  }
+  #mds-editor .cm-search .cm-button{padding-inline:5px}
+  #mds-editor .cm-search label{grid-row:2;margin:2px 0;justify-self:start}
+  #mds-editor .cm-search input.cm-textfield{grid-column:1/3}
+  #mds-editor .cm-search button[name=replaceAll]{grid-column:4/6}
+  #mds-editor .cm-search label:nth-of-type(2){grid-column:2/4}
+  #mds-editor .cm-search label:nth-of-type(3){grid-column:2/5;margin-left:55px}
+  #mds-editor .cm-search button[name=close]{right:4px}
+}
+
+/* Quiet document details shared by live and reading views. */
+#mds-main :is(.cm-live-heading,h1,h2,h3){letter-spacing:-.015em}
+#mds-main :is(.cm-live-quote,.reading-content blockquote){
+  border-left-color:var(--vscode-textBlockQuote-border,var(--mds-accent));
+  background:var(--vscode-textBlockQuote-background,color-mix(in srgb,var(--mds-accent) 6%,var(--mds-bg)));
+  padding-inline:13px 10px;
+}
+#mds-main :is(.cm-live-task-box,.reading-content .md-task-box) {
+  border-color:var(--vscode-checkbox-border,var(--mds-muted));border-radius:4px;
+}
+#mds-main :is(.cm-live-task-box.is-checked,.md-task-box.checked) {
+  background:var(--vscode-button-background,var(--mds-tint));
+  color:var(--vscode-button-foreground,var(--mds-accent));font-weight:600;border-color:var(--vscode-contrastBorder,currentColor);
+}
+#mds-main :is(.cm-live-inline-code,.reading-content :not(pre)>code) {
+  font-family:var(--mds-mono);padding:.1em .32em;border-radius:4px;
+}
+#mds-main .reading-content .table-scroll {border-radius:6px;box-shadow:0 0 0 1px var(--mds-hairline)}
+#mds-main .reading-content :is(th,td){border-color:var(--mds-hairline);font-variant-numeric:tabular-nums}
+#mds-main .reading-content tbody tr:hover{background:color-mix(in srgb,var(--mds-fg) 4%,transparent)}
+#mds-main .reading-content .cm-live-cell-active {
+  background:var(--mds-input);outline:1px solid var(--mds-focus);outline-offset:-1px;
+}
+#mds-main .reading-content .cm-live-cell-input {
+  left:0;top:0;border:0;padding:8px 11px;width:100%;border-radius:0;background:transparent;
+}
+@media(max-width:540px){#mds-main .reading-content .cm-live-cell-input{padding-inline:7px}}
+#mds-main .reading-content textarea.cm-live-cell-input {
+  field-sizing:content; height:auto; max-height:100%; top:50%; transform:translateY(-50%);
+  resize:none; white-space:pre-wrap; overflow-wrap:anywhere; scrollbar-width:thin;
+}
+#mds-main .cm-live-cell-active:has(.cm-live-cell-error:not([hidden])) textarea.cm-live-cell-input {
+  field-sizing:fixed; top:0; transform:none;
+}
+#mds-editor .cm-live-edit .cm-line.cm-live-list-row {
+  padding-left:calc(2px + var(--mds-list-indent));
+  text-indent:calc(-1 * var(--mds-list-indent));
+}
+#mds-editor .cm-live-list-row .cm-live-bullet {
+  display:inline-block;width:.55em;padding:0;text-indent:0;
+}
+#mds-editor .cm-live-list-row .cm-live-task-box {text-indent:0}
+#mds-main .cm-live-code-language,#mds-main .md-code-block code[data-language]:not([data-language=text])::before{
+  font:600 12px/1.8 var(--mds-ui);color:var(--mds-muted);
+}
+#mds-main .cm-line.cm-live-code-header{padding-block:6px 4px}
+#mds-main .md-code-block code {line-height:1.65}
+#mds-main .cm-line.cm-live-code-body.cm-activeLine{
+  background:color-mix(in srgb,var(--mds-accent) 7%,var(--mds-code));
+}

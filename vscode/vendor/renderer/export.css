@@ -1,0 +1,143 @@
+/* D: optional graph controls. All classes are scoped and disposable. */
+.reading-content .diagram.mds-diagram--enhanced{
+  display:block;
+  box-sizing:border-box;
+  position:relative;
+  width:100%;
+  min-width:0;
+  max-width:100%;
+  margin-inline:0;
+  overflow-x:auto;
+  overflow-y:hidden;
+}
+.diagram.mds-diagram--enhanced > svg{
+  display:block;
+  max-width:100%;
+  width:auto;
+  height:auto;
+  margin-inline:auto;
+  cursor:zoom-in;
+}
+.reading-content .diagram.mds-diagram--enhanced.mds-diagram--original > svg{
+  width:var(--mds-natural-width,auto)!important;
+  max-width:none!important;
+  height:auto!important;
+  cursor:zoom-in;
+}
+.diagram > svg:focus-visible{
+  outline:2px solid #7589a4;
+  outline-offset:3px;
+}
+.mds-diagram-actions,.mds-zoom-tools{
+  display:flex;
+  align-items:center;
+  justify-content:flex-end;
+  gap:3px;
+  flex-wrap:wrap;
+  min-width:0;
+  box-sizing:border-box;
+  color:#444;
+}
+.mds-diagram-actions{
+  position:sticky;
+  left:0;
+  width:100%;
+  margin:0 0 6px;
+  padding:1px 0;
+}
+.mds-diagram-actions button,.mds-zoom-tools button{
+  font:inherit;
+  font-size:12px;
+  line-height:1.35;
+  white-space:nowrap;
+  color:#555;
+  border:1px solid transparent;
+  border-radius:6px;
+  padding:5px 8px;
+  margin:0;
+  cursor:pointer;
+  background:#fafafa;
+}
+.mds-diagram-actions button[aria-pressed=true],.mds-zoom-tools button[aria-pressed=true]{
+  background:#ededed;
+  border-color:#d9d9d9;
+  color:#282828;
+}
+.mds-diagram-actions button:hover,.mds-zoom-tools button:hover{
+  background:#eeeeee;
+  border-color:#ddd;
+}
+.mds-diagram-actions button:focus-visible,.mds-zoom-tools button:focus-visible{
+  outline:2px solid #7589a4;
+  outline-offset:2px;
+}
+.mds-diagram-actions button:disabled,.mds-zoom-tools button:disabled{
+  opacity:.55;
+  cursor:wait;
+}
+.mds-diagram-status{
+  font:inherit;
+  font-size:12px;
+  color:#666;
+}
+.mds-status-error{color:#a33}
+.mds-zoom-dialog{
+  box-sizing:border-box;
+  width:calc(100vw - 32px);
+  max-width:calc(100vw - 32px);
+  height:min(94vh,calc(100vh - 32px));
+  max-height:calc(100vh - 32px);
+  max-height:calc(100dvh - 32px);
+  padding:0;
+  overflow:hidden;
+  border:1px solid #dedede;
+  border-radius:12px;
+  background:#fff;
+  color:#222;
+  box-shadow:0 16px 60px rgba(0,0,0,.2);
+  font:14px/1.5 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+}
+.mds-zoom-dialog[open]{display:flex;flex-direction:column}
+.mds-zoom-dialog::backdrop{background:rgba(0,0,0,.42)}
+.mds-zoom-tools{
+  flex:0 0 auto;
+  gap:6px;
+  background:#fff;
+  padding:10px 12px;
+  border-bottom:1px solid #e5e5e5;
+  z-index:1;
+}
+.mds-zoom-tools button{padding:6px 11px;background:#f7f7f7;border-color:#e1e1e1}
+.mds-zoom-tools button[data-mds-action=close]{margin-left:5px}
+.mds-zoom-body{
+  flex:1 1 auto;
+  min-height:0;
+  min-width:0;
+  overflow:auto;
+  text-align:center;
+  padding:16px;
+  overscroll-behavior:contain;
+}
+.mds-zoom-body img{
+  display:block;
+  width:100%;
+  max-width:none;
+  height:auto;
+  margin-inline:auto;
+}
+.mds-zoom-body.mds-zoom-original img{
+  width:var(--mds-zoom-natural-width,auto);
+  max-width:none;
+  height:auto;
+}
+@media(max-width:560px){
+  .mds-diagram-actions button{font-size:11px;padding:5px 6px}
+  .mds-zoom-dialog{width:calc(100vw - 12px);max-width:calc(100vw - 12px);max-height:calc(100dvh - 12px)}
+  .mds-zoom-body{padding:8px}
+  .mds-zoom-tools{padding:8px;gap:4px}
+}
+@media print{
+  .mds-diagram-actions,.mds-zoom-dialog{display:none!important}
+  .reading-content .diagram.mds-diagram--enhanced{overflow:visible!important}
+  .reading-content .diagram.mds-diagram--enhanced>svg{width:auto!important;max-width:100%!important;height:auto!important}
+}

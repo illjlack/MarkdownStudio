@@ -7,3 +7,4 @@
 *.mp4 binary
 *.webm binary
 *.ico binary
+vscode/THIRD_PARTY_LICENSES.txt text eol=lf

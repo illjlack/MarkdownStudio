@@ -3,11 +3,24 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const esbuild=require('esbuild');
 const root=path.resolve(__dirname,'..');
+// Resolve bare imports from shared sources against the extension lockfile.
+// A desktop install alongside vscode/ must not add another copy of DOMPurify.
+const sharedDependencies = {
+  name:'shared-dependencies',
+  setup(build) {
+    const shared = path.resolve(root,'../shared/renderer');
+    build.onResolve({filter:/^[^./]/}, args => {
+      if (args.resolveDir === shared) {
+        return build.resolve(args.path,{kind:args.kind,resolveDir:root});
+      }
+    });
+  }
+};
 async function main(){
   require('../../scripts/patch-codemirror.cjs').applyCodeMirrorPatch(root);
   const dist=path.join(root,'dist');await fs.mkdir(dist,{recursive:true});
   await esbuild.build({entryPoints:[path.join(root,'src','extension.cjs')],bundle:true,platform:'node',target:'node20',format:'cjs',outfile:path.join(dist,'extension.cjs'),external:['vscode'],logLevel:'info',legalComments:'eof'});
-  await esbuild.build({entryPoints:[path.join(root,'src','webview.js')],bundle:true,platform:'browser',nodePaths:[path.join(root,'node_modules')],target:'chrome130',format:'iife',minify:true,outfile:path.join(dist,'editor.js'),loader:{'.woff2':'dataurl','.woff':'dataurl','.ttf':'dataurl','.png':'dataurl','.svg':'dataurl','.gif':'dataurl','.jpg':'dataurl'},logLevel:'info',legalComments:'eof'});
+  await esbuild.build({entryPoints:[path.join(root,'src','webview.js')],bundle:true,platform:'browser',plugins:[sharedDependencies],target:'chrome130',format:'iife',minify:true,outfile:path.join(dist,'editor.js'),loader:{'.woff2':'dataurl','.woff':'dataurl','.ttf':'dataurl','.png':'dataurl','.svg':'dataurl','.gif':'dataurl','.jpg':'dataurl'},logLevel:'info',legalComments:'eof'});
   const lock=JSON.parse(await fs.readFile(path.join(root,'package-lock.json'),'utf8'));
   const notices=['# Third-party notices — Markdown Studio VS Code extension','Bundled open-source runtime dependencies.'];
   for(const [key,entry] of Object.entries(lock.packages||{})){

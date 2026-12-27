@@ -1,12 +1,37 @@
 # Markdown Studio
 
-Markdown Studio 是本地 Markdown 编辑器。Windows 桌面版和 VS Code 扩展在同一个仓库中维护，使用相同的表格、中文输入、阅读和导出逻辑。
+Markdown Studio 是一款本地 Markdown 即时编辑器。在排好版的文档里直接写字、改表格、编辑代码和流程图，保存的仍是 Markdown 原文。
 
-## 桌面版 0.5.5 · VS Code 扩展 0.2.9
+Windows 桌面版 0.5.5 · [VS Code 扩展 0.2.9](vscode/README.md) · [边框对比和中文输入复测](docs/desktop-0.5.5.md)
 
-表格编辑保留一层焦点框，进入单元格时维持列宽和行高。中文选词后可以立即保存，撤销能回到输入前的光标或选区。见 [边框对比和输入复测](docs/desktop-0.5.5.md)。
+## 即时编辑
 
-![窄窗口中的源码与阅读预览](docs/desktop-0.5.5/final-narrow.png)
+### 在表格里改数字
+
+点击单元格就能选中要改的内容。下图选中了拍摄张数 `240`，其他列和下方的流程图都留在原位。
+
+![桌面版即时编辑，拍摄时间表中选中了 240，当前单元格有一层细边框](docs/screenshots/desktop-table.png)
+
+### 在正文里改流程图
+
+在 VS Code 深色主题下，把节点名称从“统一调色”改成“统一色温”，下方的 Mermaid 图就会同步更新。点“继续正文”即可接着写。
+
+![VS Code 深色主题，Mermaid 源码和下方流程图的第三个节点都显示统一色温](docs/screenshots/vscode-mermaid-dark.png)
+
+### 在公式下方改代码
+
+光标停在 Python 的拍摄间隔参数 `15` 后面。当前行高亮，前面的计算公式和后面的引用仍按原样排版。
+
+![VS Code 浅色主题，正在行内编辑 Python 函数参数，上方保留排版后的公式](docs/screenshots/vscode-code-light.png)
+
+<details>
+<summary>查看正文编辑时的 Markdown 标记</summary>
+
+光标进入“15 秒”时，只有这处加粗文字的星号展开。同一句里的“1 小时”仍然显示为粗体。
+
+![桌面版即时编辑，当前加粗文字展开星号，其他文字保留排版](docs/screenshots/desktop-inline.png)
+
+</details>
 
 ## 仓库分工
 

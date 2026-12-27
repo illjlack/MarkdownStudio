@@ -1,37 +1,52 @@
 # Markdown Studio
 
-Markdown Studio 是一款本地 Markdown 即时编辑器。在排好版的文档里直接写字、改表格、编辑代码和流程图，保存的仍是 Markdown 原文。
+在排好版的 Markdown 文档里直接写作。光标移到哪里，就在那里编辑，周围的文字、表格和图形保持原来的排版。保存的仍是本地 `.md` 文件。
 
-Windows 桌面版 0.5.5 · [VS Code 扩展 0.2.9](vscode/README.md) · [边框对比和中文输入复测](docs/desktop-0.5.5.md)
+**Windows 桌面版 0.5.5** · [VS Code 扩展 0.2.9](vscode/README.md) · [摄影笔记示例](docs/examples) · [中文输入复测](docs/desktop-0.5.5.md)
 
-## 即时编辑
+[框架图](#框架图) · [表格](#表格) · [代码块](#代码块) · [公式](#公式) · [流程图](#流程图) · [正文](#正文) · [清单与引用](#清单与引用)
 
-### 在表格里改数字
+## 框架图
 
-点击单元格就能选中要改的内容。下图选中了拍摄张数 `240`，其他列和下方的流程图都留在原位。
+《元服务总框架》局部。四个入口并排显示，按分组和连线可以看到各自对应的系统模块。左侧目录可以直接跳到卡片、分享等章节。
 
-![桌面版即时编辑，拍摄时间表中选中了 240，当前单元格有一层细边框](docs/screenshots/desktop-table.png)
+![桌面版即时编辑中的元服务总框架局部，四个入口通过带有文字标注的连线接入系统框架](docs/screenshots/desktop-framework.png)
 
-### 在正文里改流程图
+## 表格
 
-在 VS Code 深色主题下，把节点名称从“统一调色”改成“统一色温”，下方的 Mermaid 图就会同步更新。点“继续正文”即可接着写。
+在[拍摄时间表](docs/examples/山间观星计划.md)中选中 `240`，可以直接改拍摄张数。按 Tab 提交并移到下一格，按 Esc 取消本次编辑。
 
-![VS Code 深色主题，Mermaid 源码和下方流程图的第三个节点都显示统一色温](docs/screenshots/vscode-mermaid-dark.png)
+![桌面版选中单元格内的数字 240，当前格显示一层细边框，表格下方仍显示彩色图示](docs/screenshots/desktop-table.png)
 
-### 在公式下方改代码
+## 代码块
 
-光标停在 Python 的拍摄间隔参数 `15` 后面。当前行高亮，前面的计算公式和后面的引用仍按原样排版。
+在 VS Code 浅色主题下，光标停在 [Python 示例](docs/examples/延时摄影笔记.md)的拍摄间隔参数 `15` 旁边。当前行高亮，上方的公式依然可读。
 
-![VS Code 浅色主题，正在行内编辑 Python 函数参数，上方保留排版后的公式](docs/screenshots/vscode-code-light.png)
+![VS Code 浅色主题中的 Python 代码、数学公式和引用](docs/screenshots/vscode-code-light.png)
 
-<details>
-<summary>查看正文编辑时的 Markdown 标记</summary>
+## 公式
+
+[成片时长](docs/examples/成片时长.md)用两道算式解释拍摄张数和播放时间。编辑第二道算式时，第一道仍然显示为排好版的分式。
+
+![桌面版上方显示拍摄张数的分式，下方正在编辑另一段 LaTeX](docs/screenshots/desktop-formula.png)
+
+## 流程图
+
+在[成片工作流](docs/examples/成片工作流.md)里把“统一调色”改成“统一色温”，下方的 Mermaid 图会同步更新。点“继续正文”就能接着写。
+
+![VS Code 深色主题下的 Mermaid 源码和实时预览，第三个节点已改成统一色温](docs/screenshots/vscode-mermaid-dark.png)
+
+## 正文
 
 光标进入“15 秒”时，只有这处加粗文字的星号展开。同一句里的“1 小时”仍然显示为粗体。
 
-![桌面版即时编辑，当前加粗文字展开星号，其他文字保留排版](docs/screenshots/desktop-inline.png)
+![桌面版只展开光标所在的加粗标记，其他文字保留排版](docs/screenshots/desktop-inline.png)
 
-</details>
+## 清单与引用
+
+[拍摄清单](docs/examples/拍摄清单.md)用复选框记录装备是否装包，用编号列出到达机位后的操作。引用、行内代码和加粗文字可以放在同一篇笔记里。
+
+![桌面版的拍摄清单，有引用、已完成与未完成任务、编号步骤和行内代码](docs/screenshots/desktop-list.png)
 
 ## 仓库分工
 

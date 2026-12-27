@@ -1,5 +1,5 @@
-import './export.css';
-import { svgNaturalSize, serializeSafeSvg, svgDataUrl } from './export-sanitize.js';
+import '../../shared/renderer/export.css';
+import { svgNaturalSize, serializeSafeSvg, svgDataUrl } from '../../shared/renderer/export-sanitize.js';
 
 const DIAGRAM_SELECTOR = '.diagram[data-diagram]';
 const ACTIONS_SELECTOR = '.mds-diagram-actions';

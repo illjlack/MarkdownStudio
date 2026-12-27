@@ -12,7 +12,7 @@ const owners=(s)=>{
 };
 
 test('minimal inline geometry uses directional shared boundaries and UTF-16 source positions',async()=>{
-  const {inlineActivation,sourceTouched}=await import('../src/renderer/live-syntax.js');
+  const {inlineActivation,sourceTouched}=await import('../shared/renderer/live-syntax.js');
   const doc='😀 **甲**`乙`';
   const p=doc.indexOf('`乙`');
   for(const assoc of [-1,0,1]){
@@ -32,7 +32,7 @@ test('minimal inline geometry uses directional shared boundaries and UTF-16 sour
 });
 
 test('nested single-owner selection preserves parent marks; crossed units reveal actual intersection',async()=>{
-  const {inlineActivation}=await import('../src/renderer/live-syntax.js');
+  const {inlineActivation}=await import('../shared/renderer/live-syntax.js');
   const doc='one **outer *inner* tail** and `code`';
   const at=doc.indexOf('inner');
   const inside=state(doc,{anchor:at,head:at+2});

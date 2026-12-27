@@ -1,3 +1,4 @@
+@import '../../shared/renderer/tables.css';
 :root{color-scheme:light;--bg:#fff;--surface:#fafafa;--text:#252629;--muted:#70757b;--line:#e5e7eb;--accent:#315a86;--hover:#f2f3f4;--focus:#526f8d;--shell-height:34px;--sidebar-width:198px;font-family:system-ui,"Microsoft YaHei UI","Microsoft YaHei",sans-serif;font-size:14px}
 *{box-sizing:border-box}
 html,body{width:100%;height:100%;margin:0}
@@ -59,9 +60,31 @@ button:disabled{opacity:.45;cursor:default}
 .pane-label span{display:none}
 .mode-split .pane-label{display:block}
 .editor{flex:1;min-height:0;overflow:hidden}.editor .cm-editor{height:100%}.editor .cm-scroller{overflow:auto}
-.splitter{background:#f0f1f2;cursor:col-resize;touch-action:none;position:relative}.splitter:hover,.splitter:focus-visible{background:#b9c6d3}
+/* Keep all five pixels draggable with a single quiet dividing line. */
+.splitter{cursor:col-resize;touch-action:none;position:relative}
+.splitter::after{content:"";position:absolute;inset:0 2px;background:var(--line)}
+.splitter:is(:hover,:active,:focus-visible)::after{inset-inline:1px;background:#91a9c1}
+.splitter:focus-visible{outline:none}
+#workspace {scrollbar-width:thin;scrollbar-color:#cad0d7 transparent}
+#workspace :is(.preview-scroll,.outline-pane,.cm-scroller,.table-scroll){scrollbar-width:thin}
+#workspace .cm-live-rich-block[data-kind=table]{padding-block:2px}
+#workspace [data-table-editing=direct] .cm-live-edit-block{
+  margin-top:0;color:var(--muted);opacity:1;font-size:12px;padding:2px 5px
+}
+#workspace [data-table-editing=direct] .cm-live-edit-block:hover{color:var(--accent);background:#eef3f8}
+/* Compact only the inactive block boundary, never a user's typed text. */
+#editor .cm-live-edit .cm-line:not([class*="cm-live-"]):has(>br:only-child):not(.cm-activeLine):has(+ .cm-live-rich-block[data-kind=table]),
+#editor .cm-live-edit .cm-live-rich-block[data-kind=table]+.cm-line:not([class*="cm-live-"]):has(>br:only-child):not(.cm-activeLine){line-height:5px}
+@container reading (max-width:390px){
+  #workspace .mds-diagram-actions{gap:2px}
+  #workspace .mds-diagram-actions button{font-size:12px;padding:5px 4px}
+}
+@container reading (max-width:296px){
+  #workspace .mds-diagram-actions{display:grid;grid-template-columns:repeat(3, minmax(0,1fr))}
+  #workspace .mds-diagram-actions button{white-space:normal;overflow-wrap:anywhere}
+}
 .preview-scroll{flex:1;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;padding:24px 28px 60px;border:0}
-.preview-scroll .reading-content{min-width:0;max-width:900px;margin:0 auto;box-sizing:border-box;overflow-wrap:break-word}
+.preview-scroll>.reading-content{padding:0;min-width:0;max-width:900px;margin:0 auto;box-sizing:border-box;overflow-wrap:break-word}
 .mode-reading .preview-scroll{padding-top:34px}
 
 /* File, format, and view are disclosure menus, not persistent toolbars.
@@ -110,4 +133,48 @@ button:disabled{opacity:.45;cursor:default}
   .shell-controls{gap:0}
   .quiet-control,.shell-controls summary{padding-inline:5px}
   .status-primary{gap:5px}
+}
+
+/* The source pane can be much narrower than the application window. */
+#editor {container:edit-pane / inline-size}
+#editor .cm-panel.cm-search{
+  display:grid;grid-template-columns:minmax(116px,320px) repeat(6,max-content);
+  align-items:center;gap:6px;padding:9px 40px 9px 11px;font:13px/1.4 system-ui,"Microsoft YaHei UI",sans-serif;
+  max-height:min(46vh,260px);overflow:auto;scrollbar-width:thin
+}
+#editor .cm-search>br{display:none}
+#editor .cm-search :is(input.cm-textfield,button,label){font:inherit;margin:0}
+#editor .cm-search :is(input.cm-textfield,button){
+  background:white;border:1px solid #dbe0e6;color:var(--text);border-radius:5px;padding:3px 7px;min-height:28px
+}
+#editor .cm-search input.cm-textfield{grid-column:1;min-width:0;width:100%}
+#editor .cm-search input.cm-textfield:focus{border-color:var(--focus);outline:none}
+#editor .cm-search label{display:flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer}
+#editor .cm-search input[type=checkbox]{margin:0;accent-color:var(--accent)}
+#editor .cm-search button[name=replaceAll]{grid-column:3/5}
+#editor .cm-search button[name=close]{position:absolute;right:6px;top:9px;width:27px;font:18px/1 system-ui;border-color:transparent;background:transparent}
+#editor .cm-search button:hover{background:#edf2f8}
+@container edit-pane (max-width:590px){
+  #editor .cm-panel.cm-search{grid-template-columns:minmax(0,1fr) repeat(3,max-content);font-size:12px;gap:5px;padding:8px 35px 8px 8px}
+  #editor .cm-search button{padding-inline:5px}
+  #editor .cm-search label{grid-row:2}
+  #editor .cm-search label:nth-of-type(2){grid-column:2}
+  #editor .cm-search label:nth-of-type(3){grid-column:3/5}
+}
+@container edit-pane (max-width:316px){
+  #editor .cm-panel.cm-search{grid-template-columns:repeat(3,minmax(0,1fr));padding-right:8px}
+  #editor .cm-search input.cm-textfield{grid-column:1/-1}
+  #editor .cm-search input[name=search]{width:calc(100% - 30px)}
+  #editor .cm-search label{grid-row:3}
+  #editor .cm-search label:nth-of-type(3){grid-column:3}
+  #editor .cm-search button[name=replaceAll]{grid-column:2/4}
+  #editor .cm-search button[name=close]{top:8px}
+}
+@container edit-pane (max-width:260px){
+  #editor .cm-panel.cm-search{display:flex;flex-wrap:wrap}
+  #editor .cm-search input[name=search]{margin-right:30px}
+  #editor .cm-search button.cm-button{flex:auto}
+}
+@media(forced-colors:active){
+  #editor .cm-search input.cm-textfield:focus{outline:2px solid Highlight;outline-offset:-2px}
 }

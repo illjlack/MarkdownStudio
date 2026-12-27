@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const load=()=>import('../src/renderer/table-cell-model.js');
+const load=()=>import('../shared/renderer/table-cell-model.js');
 
 test('one cell source splice preserves padding, escaped pipes, code, alignment, Unicode and all untouched source',async()=>{
   const {parseEditableTable,prepareCellChange}=await load();

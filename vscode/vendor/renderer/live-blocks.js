@@ -3,7 +3,7 @@ import { syntaxTree, syntaxTreeAvailable } from '@codemirror/language';
 import { Decoration, EditorView, keymap, WidgetType } from '@codemirror/view';
 import { renderReadonlyBlock, disposeRenderedContent } from './preview.js';
 import { installTableCells, detachTableCells, finishTableCell, updateCommittedCell } from './table-cell-edit.js';
-import { inlineActivation } from './live-syntax.js';
+import { inlineActivation } from '../../../shared/renderer/live-syntax.js';
 import { addCodeWidgets, continueAfterFence, lineCaretAt, renderCodeBody, nextCodeLanguageEdit, mapCodeFences, editCodeLanguage } from './live-code-body.js';
 import { ActiveDiagramPreview, keepReadable } from './active-diagram-preview.js';
 

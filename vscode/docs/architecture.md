@@ -7,7 +7,7 @@ Webview theme tokens update in CSS without rebuilding the editor state.
 Keep block widgets free of vertical margins. CodeMirror measures their
 boxes, so unmeasured margins accumulate as pointer-to-line errors. Rich
 blocks reuse unchanged whole-line Lezer subtrees per editor. Source shifts
-require recomputation of absolute fence positions. Standalone MDS is separate.
+require recomputation of absolute fence positions. The desktop and extension builds share the table model, selection geometry, IME handling, table layout and reading/export modules in shared/renderer. Each host owns its own file lifecycle and undo dispatch.
 
 View switches use the visible Markdown source line, including rows inside
 a single table widget, without moving the stored selection. A completed

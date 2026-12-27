@@ -24,7 +24,7 @@ export function createTab(info = {}, { placeholder = false, id = info.tabId } = 
     mtimeMs: info.path ? (info.mtimeMs ?? null) : null,
     forcedDirty: !!info.recovered, conflict: !!info.conflict, placeholder,
     editorSnapshot: null, previewScroll: 0, editVersion: 0, assetVersion: 0,
-    pendingIME:false, imeEpoch:0, needsLiveRefresh:false,
+    pendingIME:false, imeEpoch:0, cellDraft:false, needsLiveRefresh:false,
     draftStatus: '', draftError: false, draft: null,
   };
 }
@@ -34,5 +34,5 @@ export function destinationMatches(tabs, path, exceptId = null) {
   return key === null ? null : tabs.find(t => t.id !== exceptId && documentKey(t.path) === key) || null;
 }
 export function nativeTabState(tabs, activeId) {
-  return { activeId, tabs: tabs.map(tab => ({id:tab.id,path:tab.path,name:tab.name,dirty:dirty(tab)||tab.pendingIME,editVersion:tab.editVersion})) };
+  return { activeId, tabs: tabs.map(tab => ({id:tab.id,path:tab.path,name:tab.name,dirty:dirty(tab)||tab.pendingIME||!!tab.cellDraft,editVersion:tab.editVersion})) };
 }

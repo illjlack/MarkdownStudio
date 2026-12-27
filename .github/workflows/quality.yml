@@ -10,6 +10,31 @@ permissions:
   contents: read
 
 jobs:
+  extension:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: vscode
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: vscode/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run package
+      - run: python scripts/verify-vsix.py
+      - name: Test extension webview and provider
+        shell: pwsh
+        run: |
+          $env:QA_CHROMIUM_EXE = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
+          npm run test:browser
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 35

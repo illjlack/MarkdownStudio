@@ -30,7 +30,7 @@ async function screenshot(page,name){
     import {EditorView} from '@codemirror/view';
     import {isolateHistory} from '@codemirror/commands';
     import {renderMarkdown,disposeRenderedContent} from './src/renderer/preview.js';
-    import {exportDocument} from './src/renderer/export.js';
+    import {exportDocument} from './shared/renderer/export.js';
     import {ActiveDiagramPreview} from './src/renderer/active-diagram-preview.js';
     window.changes=[];window.assets=[];window.assetScope='document-a';
     window.editor=createEditor(document.getElementById('editor'),{

@@ -56,9 +56,9 @@ Markdown Studio 在 VS Code 里直接编辑 Markdown 原文。即时、源码和
 
 ## 源码与构建
 
-编辑引擎源于 Markdown Studio 0.5.4 的提交 6538abb3。VS Code 版独立维护主题、交互、文档同步和打包。
+本扩展与桌面版共用仓库根目录下的 shared/renderer 和编辑器兼容补丁。VS Code 版独立处理主题、文档同步和打包。
 
-使用 Node.js 24 或 26 运行以下命令。
+保留整个仓库结构，在 vscode 子目录内使用 Node.js 24 或 26 运行以下命令。
 
 ```sh
 npm ci

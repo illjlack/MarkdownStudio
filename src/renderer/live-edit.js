@@ -1,8 +1,9 @@
+import { tableEditTheme } from '../../shared/renderer/table-edit-theme.js';
 import { isolateHistory } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, keymap, ViewPlugin, WidgetType } from '@codemirror/view';
 import { cancelDetachedTableCell } from './table-cell-edit.js';
-import { inlineActivation, sourceTouched } from './live-syntax.js';
+import { inlineActivation, sourceTouched } from '../../shared/renderer/live-syntax.js';
 import { codeBodyNavigation, codeBodyProtection, codeVirtualFocus, codeHeaderFocus } from './live-code-body.js';
 import { createRichBlockField, richBlockNavigation, richBlockCandidate, touchedLines, intersects, liveRefresh, liveInvalidateAssets } from './live-blocks.js';
 export { liveInvalidateAssets } from './live-blocks.js';
@@ -387,8 +388,9 @@ const liveTheme = EditorView.theme({
     width:'1em',height:'1em',padding:'0',marginRight:'.15em',border:'1px solid #aaa',borderRadius:'3px',
     fontSize:'.9em',lineHeight:'1',verticalAlign:'-.05em',color:'#444',background:'#fff',cursor:'pointer'},
   '.cm-live-task-box.is-checked': {background:'#f1f1f1'},
+  // CodeMirror measures the widget border box. Margins accumulate errors in pointer hit-testing.
   '.cm-live-rich-block': {position:'relative',maxWidth:'100%',minWidth:'0',whiteSpace:'normal',
-    cursor:'text',margin:'6px 0'},
+    cursor:'text',margin:0,padding:'6px 0'},
   '.cm-live-rich-content': {width:'100%',maxWidth:'none',minWidth:'0',boxSizing:'border-box',
     padding:'0',margin:'0',whiteSpace:'normal',fontFamily:'inherit',background:'transparent'},
   '.cm-live-block-loading': {margin:'0',padding:'8px',border:'1px solid #eee',background:'#fafafa',
@@ -405,17 +407,7 @@ const liveTheme = EditorView.theme({
     position:'static',display:'block',margin:'4px 0 0 auto',padding:'2px 6px',
     opacity:'0.72',fontSize:'11px',background:'transparent',borderColor:'transparent',
   },
-  '.cm-live-rich-block[data-table-editing=direct] th, .cm-live-rich-block[data-table-editing=direct] td': {cursor:'text'},
-  '.cm-live-rich-block[data-table-editing=direct] td:focus, .cm-live-rich-block[data-table-editing=direct] th:focus': {
-    outline:'1px solid #9ba9bf',outlineOffset:'-1px'},
-  '.cm-live-cell-active': {background:'#fafbfc',outline:'1px solid #9ba9bf',outlineOffset:'-1px'},
-  '.cm-live-cell-input': {
-    boxSizing:'border-box',width:'100%',minWidth:'3em',maxWidth:'100%',font:'inherit',color:'inherit',
-    border:'1px solid #b9c2cd',borderRadius:'3px',padding:'3px 4px',background:'#fff',outline:'none',
-  },
-  '.cm-live-cell-input:focus': {borderColor:'#8296af'},
-  '.cm-live-cell-error': {display:'block',color:'#a33d3d',fontSize:'12px',whiteSpace:'normal'},
-  '.cm-live-cell-error[hidden]': {display:'none'},
+  ...tableEditTheme,
 
   '.cm-live-inline-rich': {display:'inline',whiteSpace:'normal',cursor:'text'},
   '.cm-live-inline-loading': {fontFamily:'monospace',background:'#f4f4f4',fontSize:'.9em'},

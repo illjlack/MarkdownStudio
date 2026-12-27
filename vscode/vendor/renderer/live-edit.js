@@ -1,8 +1,9 @@
+import { tableEditTheme } from '../../../shared/renderer/table-edit-theme.js';
 import { isolateHistory } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, keymap, ViewPlugin, WidgetType } from '@codemirror/view';
 import { cancelDetachedTableCell } from './table-cell-edit.js';
-import { inlineActivation, sourceTouched } from './live-syntax.js';
+import { inlineActivation, sourceTouched } from '../../../shared/renderer/live-syntax.js';
 import { codeBodyNavigation, codeBodyProtection, codeVirtualFocus, codeHeaderFocus } from './live-code-body.js';
 import { createRichBlockField, richBlockNavigation, richBlockCandidate, touchedLines, intersects, liveRefresh, liveInvalidateAssets } from './live-blocks.js';
 export { liveInvalidateAssets } from './live-blocks.js';
@@ -423,22 +424,10 @@ const liveTheme = EditorView.theme({
     position:'static',display:'block',margin:'4px 0 0 auto',padding:'2px 6px',
     opacity:'0.72',fontSize:'11px',background:'transparent',borderColor:'transparent',
   },
-  '.cm-live-rich-block[data-table-editing=direct] th, .cm-live-rich-block[data-table-editing=direct] td': {cursor:'text',minWidth:'3.5em'},
-  '.cm-live-rich-block[data-table-editing=direct] td:focus, .cm-live-rich-block[data-table-editing=direct] th:focus': {
-    outline:'1px solid var(--mds-focus)',outlineOffset:'-1px'},
+  ...tableEditTheme,
   '.cm-live-table-exit': {display:'block',margin:'4px auto',font:'inherit',fontSize:'13px',
     background:'var(--mds-subtle)',color:'var(--mds-link)',border:'1px solid var(--mds-border)',
     padding:'2px 12px',cursor:'pointer',borderRadius:'4px'},
-  '.cm-live-cell-size': {display:'block',minHeight:'1.62em',visibility:'hidden'},
-  '.cm-live-cell-active': {position:'relative',background:'var(--mds-subtle)',outline:'1px solid var(--mds-focus)',outlineOffset:'-1px'},
-  '.cm-live-cell-input': {
-    position:'absolute',left:'2px',top:'4px',width:'calc(100% - 4px)',minWidth:0,font:'inherit',color:'var(--mds-input-fg)',
-    border:'1px solid var(--mds-border)',borderRadius:'3px',padding:'3px 4px',background:'var(--mds-input)',outline:'none',
-  },
-  '.cm-live-cell-input:focus': {borderColor:'var(--mds-focus)'},
-  '.cm-live-cell-error': {display:'block',paddingTop:'6px',color:'var(--mds-error)',fontSize:'12px',whiteSpace:'normal'},
-  '.cm-live-cell-error[hidden]': {display:'none'},
-
   '.cm-live-inline-rich': {display:'inline',whiteSpace:'normal',cursor:'text'},
   '.cm-live-inline-loading': {fontFamily:'monospace',background:'var(--mds-code)',fontSize:'.9em'},
   '.cm-live-inline-rich .cm-live-rich-content, .cm-live-inline-rich .cm-live-rich-content p': {

@@ -1,13 +1,30 @@
 # Markdown Studio
 
-一个 Windows 优先、完全离线的 Markdown 编辑器。目标是像 Typora 一样方便编辑，但采用我们独立实现的简洁阅读侧栏风格：黑白正文、细线表格、浅灰圆角流程图、正交连线，适应窄窗口。
+Markdown Studio 是本地 Markdown 编辑器。Windows 桌面版和 VS Code 扩展在同一个仓库中维护，使用相同的表格、中文输入、阅读和导出逻辑。
+
+## 桌面版 0.5.5 · VS Code 扩展 0.2.9
+
+表格编辑保留一层焦点框，进入单元格时维持列宽和行高。中文选词后可以立即保存，撤销能回到输入前的光标或选区。见 [边框对比和输入复测](docs/desktop-0.5.5.md)。
+
+![窄窗口中的源码与阅读预览](docs/desktop-0.5.5/final-narrow.png)
+
+## 仓库分工
+
+| 目录 | 负责内容 |
+| --- | --- |
+| [shared/renderer](shared/renderer) | 表格原文解析、行内选区、拼音提交与撤销选区、单元格外观、阅读排版和安全导出 |
+| [src](src) | Electron 桌面窗口、多标签、文件与恢复、原生菜单、编辑器适配 |
+| [vscode](vscode) | 自定义编辑器、VS Code 主题、TextDocument 同步与撤销、扩展打包 |
+| [tests](tests) 和 [vscode/tests](vscode/tests) | 桌面端与扩展端的单元测试和交互回归 |
+
+两个项目各自锁定依赖和发布版本。请检出完整仓库，在根目录构建桌面版，在 [vscode 子目录](vscode/README.md) 构建插件。两端直接引用共享源码，无需在目录之间复制文件。修改公共模块后应分别运行两边的测试。
 
 ## 目标
 - 将 Markdown 原文作为唯一数据源，打开、修改、保存不破坏文本、Mermaid、数学公式和表格。
 - 默认即时编辑；源码、双栏、沉浸式阅读共享同一渲染引擎。
 - 支持本地图像、Mermaid、代码高亮、公式、目录、搜索、复制图形和离线 HTML/PDF 导出。
 - Windows 可直接启动；不依赖外部服务、没有文档上传或默认远程资源加载。
-- 所见即所得单栏编辑作为第二阶段，通过编辑器装饰实现，而非把 Markdown 往返转换为富文本。
+- 单栏即时编辑用 CodeMirror 装饰显示富文本，保存时仍以 Markdown 原文为准。
 
 ## 开发
 任务与验收见 [TASKS.md](TASKS.md)，模块接口见 [docs/contracts.md](docs/contracts.md)。

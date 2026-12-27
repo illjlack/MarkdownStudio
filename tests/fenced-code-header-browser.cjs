@@ -267,7 +267,7 @@ async function actualApp(browser){
    assert.equal(await p.locator('.cm-live-code-body').count(),0);
    await p.keyboard.press('Control+z');assert.equal(await value(p),fixture);
    assert.equal(await lineDOM(p,3),F+'javascript');assert.equal(await header(p).count(),0);
-   await p.keyboard.press('Control+Shift+z');assert.equal(await value(p),removed);
+   await p.keyboard.press(process.platform==='win32'?'Control+y':'Control+Shift+z');assert.equal(await value(p),removed);
    await p.keyboard.press('Home');await p.keyboard.insertText(F);assert.equal(await value(p),fixture);
    assert.equal(await lineDOM(p,3),F+'javascript');assert.equal(await header(p).count(),0);
    // Deleting the entire opening line is an ordinary, exact source edit.

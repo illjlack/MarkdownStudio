@@ -1,7 +1,7 @@
 import './app.css';
 import {createEditor} from './editor.js';
 import {renderMarkdown,disposeRenderedContent,parseMarkdownOutline} from './preview.js';
-import {exportDocument} from './export.js';
+import {exportDocument} from '../../shared/renderer/export.js';
 import {installDiagramTools} from './diagram-tools.js';
 import {createRecoveryCoordinator} from './session-recovery.js';
 import {installShellControls} from './shell.js';
@@ -58,7 +58,17 @@ const mobileViewport=window.matchMedia('(max-width:760px)');
 // A delayed preview must not overwrite a more recent user-operation status.
 // Capture ownership when the render is scheduled, not when its timer fires.
 let statusEpoch=0;
-function status(text,error=false){$('status').textContent=text;$('status').title=text;$('status').dataset.error=String(error);return ++statusEpoch}
+let operationStatus={text:'就绪',error:false};
+function paintStatus(){
+  const {text,error}=operationStatus;
+  const visible=session?.cellDraft&&!error?'单元格未保存':text;
+  $('status').textContent=visible;
+  $('status').title=visible;
+  $('status').dataset.error=String(error);
+}
+function status(text,error=false){
+  operationStatus={text,error};paintStatus();return ++statusEpoch;
+}
 function renderStatus(owner,text,error=false){if(owner===statusEpoch)status(text,error)}
 const shell=installShellControls({native,onPreferenceError:()=>status('视图偏好未保存；当前编辑不受影响。',true),preserveEditorFocus:()=>editor.isTableCellEditing?.()||editor.isInputPending?.()});
 function humanError(error){return String(error?.message||error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')}
@@ -82,7 +92,7 @@ function newTab(info,options={}){
 }
 function syncNative(){
   if(!session)return;
-  const state=multiTabs?nativeTabState(tabs,session.id):{path:session.path||null,name:session.name,dirty:isDirty()||session.pendingIME};
+  const state=multiTabs?nativeTabState(tabs,session.id):{path:session.path||null,name:session.name,dirty:isDirty()||session.pendingIME||!!session.cellDraft};
   const serialized=JSON.stringify(state);
   if(serialized===nativeState)return;
   nativeState=serialized;
@@ -93,7 +103,7 @@ function syncNative(){
 }
 function paintTab(tab){
   const entry=tabElements.get(tab.id);if(!entry)return;
-  const active=tab===session, changed=isDirty(tab);
+  const active=tab===session, changed=isDirty(tab)||tab.cellDraft;
   const description=tab.path||tab.name;
   const signature=JSON.stringify([active,changed,tab.name,description]);
   if(entry.signature===signature)return;
@@ -133,7 +143,7 @@ function mountTabs(){
 }
 function updateState({scrollTab=false}={}){
   if(!session)return;
-  const changed=isDirty();
+  const changed=isDirty()||session.cellDraft;
   $('file-name').textContent=session.name;
   $('file-name').title=session.path||session.name;
   $('dirty-dot').hidden=!changed;
@@ -179,21 +189,30 @@ const editor=createEditor($('editor'),{
   resolveAsset:relativePath=>liveAsset(relativePath,'image'),
   resolveMedia:liveAsset,
   saveAttachment:relativePath=>saveAttachmentFor(session,relativePath),
+  onCellDraft(changed){
+    if(!session||session.cellDraft===changed)return;
+    session.cellDraft=changed;
+    paintStatus();
+    updateState();
+  },
   onChange(text){
     if(!session)return;
     session.text=text;session.editVersion++;
     if(isDirty())session.placeholder=false;
+    if(!operationStatus.error&&/^(已保存|已打开|文档尚未修改|就绪|已修改，尚未保存)/.test(operationStatus.text)){
+      status(isDirty()?'已修改，尚未保存':'就绪');
+    }
     updateState();scheduleRender();session.draft.changed();
   },
   onSelectionChange(line,column){$('position').textContent=`Ln ${line}, Col ${column}`}
 });
 const previewVisible=()=>mode==='split'||mode==='reading';
-function captureActive(){
+function captureActive(keepFocus=false){
   if(!session)return true;
   // New editor contract preserves the actual CM history and selection. Refuse
   // to switch while IME is composing/pending, rather than discard candidates.
   if(editor.captureState){
-    const captured=editor.captureState();
+    const captured=editor.captureState(keepFocus);
     if(!captured){status('请先完成当前输入，再切换文档。',true);return false}
     session.editorSnapshot=captured;
     if(session.pendingIME&&!editor.isInputPending?.()){
@@ -377,12 +396,13 @@ async function refreshRecent(){
   }
 }
 async function saveFile(saveAs=false){
-  if(!captureActive())return null;
+  const keepFocus=!saveAs&&!!session?.path;
+  if(!captureActive(keepFocus))return null;
   const tab=session;
   if(!saveAs&&tab.path&&!isDirty(tab)){status('文档尚未修改');return tab.path}
   if(isDirty(tab))await tab.draft.flush();
   // A new IME composition may start while the recovery snapshot is queued.
-  if(!captureActive())return null;
+  if(!captureActive(keepFocus))return null;
   const text=tab.text, previousPath=tab.path;
   const payload={path:tab.path,sourcePath:tab.path,text,bom:tab.bom,eol:tab.eol,encoding:tab.encoding,mtimeMs:tab.mtimeMs,suggestedName:tab.name,...(multiTabs?{tabId:tab.id}:{})};
   const result=(saveAs||!tab.path)?await native.saveAs(payload):await native.saveFile(payload);

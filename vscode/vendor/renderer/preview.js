@@ -5,7 +5,7 @@ import hljs from "highlight.js/lib/common";
 import footnote from "markdown-it-footnote";
 import mermaid from "mermaid";
 import "katex/dist/katex.min.css";
-import "./reading.css";
+import "../../../shared/renderer/reading.css";
 
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => (
   { "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]

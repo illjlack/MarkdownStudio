@@ -1,3 +1,4 @@
+import { createCompositionGate } from '../../../shared/renderer/composition.js';
 import { Annotation, Compartment, EditorSelection, EditorState, Prec } from '@codemirror/state';
 import {
   EditorView, drawSelection, dropCursor, highlightActiveLine,
@@ -255,9 +256,7 @@ export function createEditor(container, { onChange, onSelectionChange, onCellSta
   const liveMode = new Compartment();
   let liveEnabled = !!liveEdit;
   let destroyed = false;
-  let composing = false;
-  let compositionTimer = null;
-  let pendingUserEdit = false;
+  const composition = createCompositionGate(flushUserEdit);
   let lastText = '';
   // Stable closure for all per-tab EditorStates from this facade. Widgets
   // are mounted only in live mode and stale rendering stops on destroy.
@@ -265,22 +264,17 @@ export function createEditor(container, { onChange, onSelectionChange, onCellSta
     resolveAsset, resolveMedia, saveAttachment, assetScope, onHostHistory, onCellState,
     tableHeight: block => committedTableHeight(view, block),
     onTableReady: from => pendingCellMount?.(from),
-    isComposing: () => composing || !!view?.compositionStarted || !!view?.composing,
+    isComposing: () => composition.active(view),
     destroyed: () => destroyed,
   });
 
-  const clearTimer = () => {
-    if (compositionTimer !== null) clearTimeout(compositionTimer);
-    compositionTimer = null;
-  };
   function notifySelection(state) {
     const offset = state.selection.main.head;
     const line = state.doc.lineAt(offset);
     onSelectionChange?.(line.number, offset - line.from + 1, offset);
   }
   function flushUserEdit(changes) {
-    if (!view || destroyed || !pendingUserEdit) return;
-    pendingUserEdit = false;
+    if (!view || destroyed) return;
     const text = view.state.doc.toString();
     if (text === lastText) return;
     lastText = text;
@@ -296,9 +290,7 @@ export function createEditor(container, { onChange, onSelectionChange, onCellSta
     onChange?.(text,patch);
   }
   function invalidatePending(text) {
-    clearTimer();
-    composing = false;
-    pendingUserEdit = false;
+    composition.reset();
     lastText = text;
   }
 
@@ -351,7 +343,7 @@ export function createEditor(container, { onChange, onSelectionChange, onCellSta
         // normal input transaction. IME, ordinary keys, Enter, paste, drop,
         // deletes and replacement/spellcheck input keep CodeMirror's own paths.
         if(!event.cancelable||event.defaultPrevented||event.inputType!=='insertText'||
-           event.isComposing||composing||editor.composing||editor.compositionStarted||
+           event.isComposing||composition.active(editor)||
            !editor.hasFocus||editor.state.selection.ranges.length!==1||
            typeof event.data!=='string'||!/[\r\n]/.test(event.data))return false;
         const ranges=event.getTargetRanges?.()||[],selection=editor.state.selection.main;
@@ -378,31 +370,7 @@ export function createEditor(container, { onChange, onSelectionChange, onCellSta
         event.preventDefault();
         return true;
       },
-      compositionstart() {
-        composing = true;
-        clearTimer();
-        return false; // Do not intercept native IME events.
-      },
-      compositionend() {
-        composing = false;
-        clearTimer();
-        // Final input/DOM-observer transactions can run after compositionend.
-        compositionTimer = setTimeout(() => {
-          compositionTimer = null;
-          flushUserEdit();
-        }, 0);
-        return false;
-      },
-      blur() {
-        if (pendingUserEdit && !composing) {
-          clearTimer();
-          compositionTimer = setTimeout(() => {
-            compositionTimer = null;
-            flushUserEdit();
-          }, 0);
-        }
-        return false;
-      },
+      ...composition.events,
     }),
     EditorView.updateListener.of((update) => {
       if(pendingSearch){
@@ -414,16 +382,7 @@ export function createEditor(container, { onChange, onSelectionChange, onCellSta
         const userChange = update.transactions.some(
           (transaction) => transaction.docChanged && !transaction.annotation(programmaticLoad),
         );
-        if (userChange) {
-          const single=!pendingUserEdit && update.transactions.length===1;
-          pendingUserEdit = true;
-          // Hold preview/dirty callbacks during composition. No DOM rewriting,
-          // selection forcing, or editor recreation during ordinary input.
-          if (!composing && !update.view.composing) {
-            clearTimer();
-            flushUserEdit(single ? update.changes : null);
-          }
-        }
+        if (userChange) composition.changed(update);
       }
       if (update.selectionSet || update.docChanged) notifySelection(update.state);
     }),
@@ -499,20 +458,8 @@ export function createEditor(container, { onChange, onSelectionChange, onCellSta
     }
     return rows[lo];
   }
-  const busyComposition = () => composing || view.composing || view.compositionStarted || pendingUserEdit;
-  // A save or mode switch can arrive between compositionend and its
-  // zero-delay flush. Include the completed word in this same command.
-  function finishCompositionForAction() {
-    if (composing || view.composing || view.compositionStarted) return false;
-    if (pendingUserEdit && compositionTimer !== null) {
-      clearTimer();
-      flushUserEdit();
-    }
-    return !pendingUserEdit;
-  }
-  // Staged cell input is committed at explicit lifecycle boundaries, never
-  // silently dropped when a document or its visual mode changes.
-  const settleInput = (keepFocus=false) => finishCompositionForAction() && finishTableCell(view,{keepFocus});
+  const busyComposition = () => composition.busy(view);
+  const settleInput = (keepFocus=false) => composition.settle(view) && finishTableCell(view,{keepFocus});
 
   return {
     getText() {
@@ -529,7 +476,7 @@ export function createEditor(container, { onChange, onSelectionChange, onCellSta
     },
     prepareModeSwitch() {
       requireAlive();
-      if(!finishCompositionForAction())return false;
+      if(!composition.settle(view))return false;
       // Reading hides the editor with its live extensions disabled. Keep
       // the committed cell until the next visible editor consumes it.
       if(liveEnabled)modeCell=null;
@@ -772,7 +719,7 @@ export function createEditor(container, { onChange, onSelectionChange, onCellSta
       modeCell=pendingCellMount=null;
       cancelSearchScroll();
       cancelAnimationFrame(alignTableFrame);
-      clearTimer();
+      composition.reset();
       destroyTableCellManager(view);
       view.destroy();
     },

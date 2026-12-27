@@ -1,3 +1,4 @@
+import { createCompositionGate } from '../../shared/renderer/composition.js';
 import { Annotation, Compartment, EditorSelection, EditorState, Prec } from '@codemirror/state';
 import {
   EditorView, drawSelection, dropCursor, highlightActiveLine,
@@ -18,7 +19,7 @@ import {
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { liveEditExtension, liveInvalidateAssets, liveMathGrammar } from './live-edit.js';
 import { focusVirtualCodeInsertion } from './live-code-body.js';
-import { tableCellInputPending, isTableCellEditing, finishTableCell, focusActiveTableCell, destroyTableCellManager } from './table-cell-edit.js';
+import { tableCellInputPending, isTableCellEditing, finishTableCell, focusActiveTableCell, destroyTableCellManager, runTableCellHistory } from './table-cell-edit.js';
 
 // Markdown is the canonical document. Loading another file resets the previous
 // history and never reports a programmatic replacement as a user edit.
@@ -61,20 +62,12 @@ const editorTheme = EditorView.theme({
     fontFamily: 'system-ui, "Microsoft YaHei UI", sans-serif',
   },
   '.cm-panels.cm-panels-bottom': { borderTop: '1px solid #ddd' },
-  '.cm-panel.cm-search': { padding: '9px 32px 8px 10px', lineHeight: '1.9' },
-  '.cm-panel.cm-search input.cm-textfield': {
-    border: '1px solid #d1d1d1', borderRadius: '4px', background: '#fff',
-    padding: '4px 6px', maxWidth: 'min(35vw, 180px)',
-  },
-  '.cm-panel.cm-search button.cm-button': {
-    border: '1px solid #ddd', borderRadius: '4px', background: '#fff',
-    color: '#333', padding: '3px 8px',
-  },
+
 });
 
 const phrases = EditorState.phrases.of({
   Find: '查找', Replace: '替换', next: '下一个', previous: '上一个',
-  all: '全部', 'match case': '区分大小写', regexp: '正则', word: '整词',
+  all: '全部', 'match case': '区分大小写', regexp: '正则', word: '整词', 'by word': '整词',
   replace: '替换', 'replace all': '全部替换', close: '关闭',
   'Go to line': '跳转到行', go: '跳转',
 });
@@ -244,7 +237,7 @@ function formatMarkdown(view, kind) {
 }
 
 /** Selection callbacks receive (line, column, offset), with 1-based line/column. */
-export function createEditor(container, { onChange, onSelectionChange, liveEdit = false, resolveAsset, resolveMedia, saveAttachment, assetScope } = {}) {
+export function createEditor(container, { onChange, onSelectionChange, onCellDraft, liveEdit = false, resolveAsset, resolveMedia, saveAttachment, assetScope } = {}) {
   if (!container || typeof container.appendChild !== 'function') {
     throw new TypeError('createEditor requires a DOM container');
   }
@@ -253,39 +246,30 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
   const liveMode = new Compartment();
   let liveEnabled = !!liveEdit;
   let destroyed = false;
-  let composing = false;
-  let compositionTimer = null;
-  let pendingUserEdit = false;
+  const composition = createCompositionGate(flushUserEdit);
   let lastText = '';
   // Stable closure for all per-tab EditorStates from this facade. Widgets
   // are mounted only in live mode and stale rendering stops on destroy.
   const liveExtensions = liveEditExtension({
-    resolveAsset, resolveMedia, saveAttachment, assetScope,
-    isComposing: () => composing || !!view?.compositionStarted || !!view?.composing,
+    resolveAsset, resolveMedia, saveAttachment, assetScope, onCellDraft,
+    isComposing: () => composition.active(view),
     destroyed: () => destroyed,
   });
 
-  const clearTimer = () => {
-    if (compositionTimer !== null) clearTimeout(compositionTimer);
-    compositionTimer = null;
-  };
   function notifySelection(state) {
     const offset = state.selection.main.head;
     const line = state.doc.lineAt(offset);
     onSelectionChange?.(line.number, offset - line.from + 1, offset);
   }
   function flushUserEdit() {
-    if (!view || destroyed || !pendingUserEdit) return;
-    pendingUserEdit = false;
+    if (!view || destroyed) return;
     const text = view.state.doc.toString();
     if (text === lastText) return;
     lastText = text;
     onChange?.(text);
   }
   function invalidatePending(text) {
-    clearTimer();
-    composing = false;
-    pendingUserEdit = false;
+    composition.reset();
     lastText = text;
   }
 
@@ -327,7 +311,7 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
         // normal input transaction. IME, ordinary keys, Enter, paste, drop,
         // deletes and replacement/spellcheck input keep CodeMirror's own paths.
         if(!event.cancelable||event.defaultPrevented||event.inputType!=='insertText'||
-           event.isComposing||composing||editor.composing||editor.compositionStarted||
+           event.isComposing||composition.active(editor)||
            !editor.hasFocus||editor.state.selection.ranges.length!==1||
            typeof event.data!=='string'||!/[\r\n]/.test(event.data))return false;
         const ranges=event.getTargetRanges?.()||[],selection=editor.state.selection.main;
@@ -354,46 +338,14 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
         event.preventDefault();
         return true;
       },
-      compositionstart() {
-        composing = true;
-        clearTimer();
-        return false; // Do not intercept native IME events.
-      },
-      compositionend() {
-        composing = false;
-        clearTimer();
-        // Final input/DOM-observer transactions can run after compositionend.
-        compositionTimer = setTimeout(() => {
-          compositionTimer = null;
-          flushUserEdit();
-        }, 0);
-        return false;
-      },
-      blur() {
-        if (pendingUserEdit && !composing) {
-          clearTimer();
-          compositionTimer = setTimeout(() => {
-            compositionTimer = null;
-            flushUserEdit();
-          }, 0);
-        }
-        return false;
-      },
+      ...composition.events,
     }),
     EditorView.updateListener.of((update) => {
       if (update.docChanged) {
         const userChange = update.transactions.some(
           (transaction) => transaction.docChanged && !transaction.annotation(programmaticLoad),
         );
-        if (userChange) {
-          pendingUserEdit = true;
-          // Hold preview/dirty callbacks during composition. No DOM rewriting,
-          // selection forcing, or editor recreation during ordinary input.
-          if (!composing && !update.view.composing) {
-            clearTimer();
-            flushUserEdit();
-          }
-        }
+        if (userChange) composition.changed(update);
       }
       if (update.selectionSet || update.docChanged) notifySelection(update.state);
     }),
@@ -420,10 +372,9 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
   function requireAlive() {
     if (destroyed) throw new Error('Markdown editor has been destroyed');
   }
-  const busyComposition = () => composing || view.composing || view.compositionStarted || pendingUserEdit;
-  // Staged cell input is committed at explicit lifecycle boundaries, never
-  // silently dropped when a document or its visual mode changes.
-  const settleInput = () => !busyComposition() && finishTableCell(view,{focus:false});
+  const busyComposition = () => composition.busy(view);
+  const settleInput = (keepFocus=false) => composition.settle(view) &&
+    finishTableCell(view,{focus:false,settleEnded:true,keepFocus});
 
   return {
     getText() {
@@ -445,9 +396,9 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     },
     // Handles are local to this facade; app owns their lifetime and tab IDs.
     // Keeping the actual EditorState preserves per-tab Undo/Redo, not just text.
-    captureState() {
+    captureState(keepFocus=false) {
       requireAlive();
-      if (!settleInput()) return null;
+      if (!settleInput(keepFocus)) return null;
       const handle = Object.freeze({});
       snapshots.set(handle, { state: view.state, scroll: view.scrollSnapshot(), live: liveEnabled });
       return handle;
@@ -541,6 +492,7 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     },
     undo() {
       requireAlive();
+      if (runTableCellHistory(view, 'undo')) return true;
       if (!settleInput()) return false;
       const changed = undo(view);
       normalizeProjectedCaret();
@@ -549,6 +501,7 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     },
     redo() {
       requireAlive();
+      if (runTableCellHistory(view, 'redo')) return true;
       if (!settleInput()) return false;
       const changed = redo(view);
       normalizeProjectedCaret();
@@ -583,7 +536,7 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      clearTimer();
+      composition.reset();
       destroyTableCellManager(view);
       view.destroy();
     },

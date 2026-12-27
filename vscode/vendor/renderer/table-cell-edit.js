@@ -1,8 +1,9 @@
+import { trackConversions } from '../../../shared/renderer/composition.js';
 import { EditorSelection } from '@codemirror/state';
 import { isolateHistory } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
 import { BlockType, EditorView } from '@codemirror/view';
-import { parseEditableTable, prepareCellChange } from './table-cell-model.js';
+import { parseEditableTable, prepareCellChange } from '../../../shared/renderer/table-cell-model.js';
 import { renderTableCell } from './preview.js';
 
 // One staged cell editor per CodeMirror view. Its draft is never source and
@@ -249,12 +250,8 @@ function beginCell(mount, row, col, { restored = null, select = false, selection
   size.append(...active.nodes);
   cell.replaceChildren(size, input, error);
   const guard = () => manager.active === active && !active.closed;
-  // A Chromium IME undo can select the length of the pinyin preedit
-  // instead of restoring the caret/selection that preceded conversion.
-  // Let the field own its history. Retain only a bounded set of matching
-  // conversions in this DOM field, never restore or rewrite its text here.
-  let localInput = false, preedit;
-  const conversions = [];
+  const conversions = trackConversions(input);
+  let localInput = false;
   const rejectMultiline = text => {
     if (typeof text !== 'string' || !/[\r\n]/.test(text)) return false;
     showError(active, '单元格仅支持单行粘贴，请编辑原文处理多行内容。');
@@ -283,8 +280,7 @@ function beginCell(mount, row, col, { restored = null, select = false, selection
     if (!guard()) return;
     localInput = true;
     if (event.inputType === 'historyUndo') {
-      const mark = conversions.findLast(m => m.after === active.value && m.before === input.value);
-      if (mark) input.setSelectionRange(mark.start, mark.end, mark.direction);
+      conversions.undo(active.value);
     }
     if(Object.prototype.hasOwnProperty.call(active,'rejectedInputValue')){
       input.value=active.rejectedInputValue;
@@ -301,18 +297,14 @@ function beginCell(mount, row, col, { restored = null, select = false, selection
   });
   input.addEventListener('compositionstart', () => {
     if (!guard()) return;
-    preedit = {before:input.value, start:input.selectionStart, end:input.selectionEnd, direction:input.selectionDirection};
+    conversions.begin();
     active.composing = true;
     active.ending = false;
     clearTimeout(active.endTimer);
   });
   input.addEventListener('compositionend', () => {
     if (!guard()) return;
-    if (preedit && preedit.before !== input.value && input.value.length <= 16384 && preedit.before.length <= 16384) {
-      conversions.push({...preedit, after:input.value});
-      if (conversions.length > 32) conversions.shift();
-    }
-    preedit = undefined;
+    conversions.end();
     active.composing = false;
     active.ending = true;
     clearTimeout(active.endTimer);

@@ -4,7 +4,7 @@ import { decorateFooter, decorateDiagramAction } from './control-icons.js';
 import { installTableOverflow } from './table-overflow.js';
 import { renderMarkdown, suspendReading, disposeRenderedContent } from '../vendor/renderer/preview.js';
 import { installDiagramTools } from '../vendor/renderer/diagram-tools.js';
-import { buildExportHtml, suggestedExportName } from '../vendor/renderer/export.js';
+import { buildExportHtml, suggestedExportName } from '../../shared/renderer/export.js';
 import model from './sync-model.cjs';
 import './webview.css';
 

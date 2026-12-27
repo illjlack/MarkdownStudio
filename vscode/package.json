@@ -3,7 +3,7 @@
   "displayName": "Markdown Studio — 即时编辑",
   "publisher": "mds-local",
   "description": "在 VS Code 里即时编辑 Markdown。跟随编辑器主题，支持表格、代码高亮、Mermaid 流程图、公式与离线阅读。",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "private": true,
   "engines": {
     "vscode": "^1.95.0"
@@ -102,7 +102,7 @@
     "test:browser": "node tests/browser-smoke.cjs",
     "benchmark": "node tests/benchmark.cjs",
     "test:host": "node tests/run-extension-host.cjs",
-    "postinstall": "node scripts/patch-codemirror.cjs"
+    "postinstall": "node -e \"require('../scripts/patch-codemirror.cjs').applyCodeMirrorPatch(process.cwd())\""
   },
   "dependencies": {
     "@codemirror/autocomplete": "6.20.4",

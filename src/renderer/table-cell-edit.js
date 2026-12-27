@@ -1,7 +1,8 @@
+import { trackConversions } from '../../shared/renderer/composition.js';
 import { EditorSelection } from '@codemirror/state';
 import { isolateHistory } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
-import { parseEditableTable, prepareCellChange } from './table-cell-model.js';
+import { parseEditableTable, prepareCellChange } from '../../shared/renderer/table-cell-model.js';
 
 // One staged cell editor per CodeMirror view. Its draft is never source and
 // never read from rendered HTML. The only commit is a validated CM transaction.
@@ -46,6 +47,18 @@ function currentValue(active) {
   return active.input ? active.input.value : active.value;
 }
 
+// An independent navigation gesture may arrive after compositionend but
+// before its zero-delay settling timer. Consume the final field value now,
+// otherwise the browser can Tab to a button that the commit then removes.
+function settleCompositionForNavigation(active) {
+  if (!active.ending || active.composing) return;
+  clearTimeout(active.endTimer);
+  active.endTimer = null;
+  active.ending = false;
+  active.commitOnBlur = false;
+  active.value = currentValue(active);
+}
+
 function showError(active, text, focus = false) {
   active.message = text;
   if (active.error) {
@@ -64,7 +77,13 @@ function showError(active, text, focus = false) {
   }
 }
 
+function reportDraft(active) {
+  const {mount,row,col} = active;
+  mount.interaction.onCellDraft?.(!active.closed && currentValue(active) !== mount.model.rows[row][col].value);
+}
+
 function removeInput(active) {
+  if (active.closed) reportDraft(active);
   clearTimeout(active.endTimer);
   active.endTimer = null;
   clearTimeout(active.rejectedTimer);
@@ -97,7 +116,27 @@ function mountIsCurrent(mount) {
     mount.view.state.doc.sliceString(id.from, id.to) === id.source;
 }
 
-function beginCell(mount, row, col, { restored = null, select = false } = {}) {
+// Hit-test while the original text is still laid out. Committing a previous
+// cell can move this one. DOM and input offsets both count UTF-16 code units,
+// but formatted Markdown and escapes have no such 1:1 position mapping.
+function plainCellCaret(mount, row, col, event) {
+  if (event.type === 'click' && !event.detail) return;
+  const text = mount.cells[row][col].firstChild;
+  if (text?.nodeType !== 3 || text.nextSibling || text.data !== mount.model.rows[row][col].value) return;
+  const doc = text.ownerDocument;
+  const {clientX:x, clientY:y} = event;
+  const hit = doc.caretPositionFromPoint?.(x, y);
+  if (hit) return hit.offsetNode === text ? hit.offset : undefined;
+  const range = doc.caretRangeFromPoint?.(x, y);
+  if (range?.startContainer === text) return range.startOffset;
+}
+
+function navigate(mount, nav) {
+  if (nav.focusOnly) focusCell(mount, nav.row, nav.col);
+  else beginCell(mount, nav.row, nav.col, {select:!nav.selection, selection:nav.selection, caret:nav.caret});
+}
+
+function beginCell(mount, row, col, { restored = null, select = false, selection, caret } = {}) {
   const manager = managers.get(mount.view);
   const cell = mount.cells[row]?.[col];
   if (!cell || !mountIsCurrent(mount) || mount.view.composing || mount.view.compositionStarted ||
@@ -112,8 +151,12 @@ function beginCell(mount, row, col, { restored = null, select = false } = {}) {
   }
   const value = restored ? restored.value : mount.model.rows[row][col].value;
   const doc = mount.root.ownerDocument;
-  const input = doc.createElement('input');
-  input.type = 'text';
+  // Use the space already occupied by a wrapped row. The source still has
+  // exactly one logical line, and short rows keep native single-line editing.
+  const wrapped = cell.clientHeight >= 2 * parseFloat(doc.defaultView.getComputedStyle(cell).lineHeight);
+  const input = doc.createElement(wrapped ? 'textarea' : 'input');
+  if (wrapped) input.rows = 1;
+  else input.type = 'text';
   input.className = 'cm-live-cell-input';
   input.value = value;
   input.title = '编辑 Markdown 单元格；Enter/Tab 确认，Esc 取消；竖线用 \\|';
@@ -132,15 +175,25 @@ function beginCell(mount, row, col, { restored = null, select = false } = {}) {
   manager.active = active;
   manager.navigation = null;
   cell.classList.add('cm-live-cell-active');
-  cell.replaceChildren(input, error);
+  // A native input has an intrinsic width of 20 characters. Keep the
+  // original inline layout in flow so Tab never widens the active column.
+  const size = doc.createElement('span');
+  size.className = 'cm-live-cell-size';
+  size.setAttribute('aria-hidden', 'true');
+  size.append(...active.nodes);
+  cell.replaceChildren(size, input, error);
+  reportDraft(active);
   const guard = () => manager.active === active && !active.closed;
+  const conversions = trackConversions(input);
+  const history = active.history = {edited:false, undo:false, redo:0};
   const rejectMultiline = text => {
     if (typeof text !== 'string' || !/[\r\n]/.test(text)) return false;
     showError(active, '单元格仅支持单行粘贴，请编辑原文处理多行内容。');
     return true;
   };
   input.addEventListener('beforeinput', event => {
-    if (guard() && rejectMultiline(event.data)) {
+    const lineBreak = event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph';
+    if (guard() && rejectMultiline(lineBreak ? '\n' : event.data)) {
       if(event.cancelable)event.preventDefault();
       else {
         // A non-cancelable browser mutation could otherwise silently strip
@@ -159,6 +212,17 @@ function beginCell(mount, row, col, { restored = null, select = false } = {}) {
   });
   input.addEventListener('input', event => {
     if (!guard()) return;
+    if (event.inputType === 'historyUndo') {
+      history.redo++;
+      history.undo = input.value !== value;
+      conversions.undo(active.value);
+    } else if (event.inputType === 'historyRedo') {
+      history.undo = true;
+      history.redo = Math.max(0, history.redo - 1);
+    } else if (event.isTrusted) {
+      history.edited = history.undo = true;
+      history.redo = 0;
+    }
     if(Object.prototype.hasOwnProperty.call(active,'rejectedInputValue')){
       input.value=active.rejectedInputValue;
       delete active.rejectedInputValue;
@@ -169,16 +233,19 @@ function beginCell(mount, row, col, { restored = null, select = false } = {}) {
       active.value=input.value;
       showError(active,'');
     }
+    reportDraft(active);
     event.stopPropagation();
   });
   input.addEventListener('compositionstart', () => {
     if (!guard()) return;
+    conversions.begin();
     active.composing = true;
     active.ending = false;
     clearTimeout(active.endTimer);
   });
   input.addEventListener('compositionend', () => {
     if (!guard()) return;
+    conversions.end();
     active.composing = false;
     active.ending = true;
     clearTimeout(active.endTimer);
@@ -186,6 +253,7 @@ function beginCell(mount, row, col, { restored = null, select = false } = {}) {
       if (!guard()) return;
       active.ending = false;
       active.value = active.input?.value ?? active.value;
+      reportDraft(active);
       if (active.commitOnBlur && active.input !== doc.activeElement) {
         active.commitOnBlur = false;
         finishTableCell(mount.view, { focus: false });
@@ -194,11 +262,22 @@ function beginCell(mount, row, col, { restored = null, select = false } = {}) {
   });
   input.addEventListener('keydown', event => {
     if (!guard()) return;
+    if (!event.isComposing && event.keyCode !== 229 && event.key === 'Tab') {
+      settleCompositionForNavigation(active);
+    }
     // Enter can confirm a Chinese IME candidate. Let the input own it until
     // the browser's compositionend and final input event have both settled.
     if (event.isComposing || active.composing || active.ending || event.keyCode === 229) {
       event.stopPropagation();
       return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+      const key = event.key.toLowerCase();
+      if (key === 'z' || key === 'y') {
+        event.stopPropagation();
+        if (!(key === 'z' && !event.shiftKey ? history.undo : history.redo)) event.preventDefault();
+        return;
+      }
     }
     if (event.key === 'Escape') {
       event.preventDefault(); event.stopPropagation();
@@ -224,8 +303,18 @@ function beginCell(mount, row, col, { restored = null, select = false } = {}) {
   });
   if (restored?.message) showError(active, restored.message);
   input.focus({ preventScroll: true });
-  if(select)input.select();
+  if (selection) input.setSelectionRange(selection.start,selection.end,selection.direction);
+  else if (caret !== undefined) input.setSelectionRange(caret,caret);
+  else if (select) input.select();
   else input.setSelectionRange(input.value.length,input.value.length);
+  // The loading placeholder for a redrawn table can temporarily collapse
+  // its height and clamp the scroller. Keep the saved row in the same
+  // visual position before ensuring that its caret remains visible.
+  if (selection?.rowY != null) {
+    const scroller = mount.view.scrollDOM;
+    const rowY = cell.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    scroller.scrollTop += rowY - selection.rowY;
+  }
   cell.scrollIntoView({block:'nearest',inline:'nearest'});
   mount.view.requestMeasure();
   return true;
@@ -240,14 +329,18 @@ function managerFor(view) {
     const active = manager.active;
     if (!active) { manager.navigation = null; return; }
     if (active.input?.contains(event.target)) return;
+    settleCompositionForNavigation(active);
     const root = event.target?.closest?.('.cm-live-rich-block');
     const target = event.target?.closest?.('[data-cell-row][data-cell-column]');
     if (root === active.mount.root && target) {
       event.preventDefault(); event.stopImmediatePropagation();
-      finishTableCell(view, {
-        next: { row: Number(target.dataset.cellRow), col: Number(target.dataset.cellColumn) },
-        focus: true, explicit: true,
-      });
+      if (target !== active.cell) {
+        const row = Number(target.dataset.cellRow), col = Number(target.dataset.cellColumn);
+        finishTableCell(view, {
+          next: {row, col, caret:plainCellCaret(active.mount,row,col,event)},
+          focus: true, explicit: true,
+        });
+      }
       return;
     }
     if (root === active.mount.root && event.target?.closest?.('.cm-live-edit-block')) {
@@ -271,6 +364,23 @@ export function isTableCellEditing(view) {
   return !!managers.get(view)?.active;
 }
 
+// Electron's native Edit menu routes undo/redo through the editor API.
+// The DOM history is global to the document. Never walk past this input's
+// first edit into an unrelated field, or into the underlying Markdown.
+export function runTableCellHistory(view, action) {
+  const active = managers.get(view)?.active;
+  const input = active?.input;
+  if (!input || input.ownerDocument.activeElement !== input) return false;
+  if (active.composing) return true;
+  const history = active.history;
+  if (!history.edited) {
+    // A restored, uncommitted draft no longer has native history.
+    return active.interrupted || input.value !== active.mount.model.rows[active.row][active.col].value;
+  }
+  if (action === 'undo' ? history.undo : history.redo) input.ownerDocument.execCommand(action);
+  return true;
+}
+
 export function cancelDetachedTableCell(view) {
   const active=managers.get(view)?.active;
   if(!active||active.input?.isConnected)return false;
@@ -292,14 +402,15 @@ export function tableCellInputPending(view) {
 }
 
 /** Commit a draft or return false without losing it. */
-export function finishTableCell(view, {next = null, focus = false, explicit = false, reveal = false} = {}) {
+export function finishTableCell(view, {next = null, focus = false, explicit = false, reveal = false, settleEnded = false, keepFocus = false} = {}) {
   const manager = managers.get(view);
   const active = manager?.active;
   if (!manager) return true;
   if (!active) {
-    if (!next && manager.navigation) { manager.navigation = null; notifySettled(view); }
+    if (!keepFocus && !next && manager.navigation) { manager.navigation = null; notifySettled(view); }
     return true;
   }
+  if (settleEnded || keepFocus) settleCompositionForNavigation(active);
   if (active.composing || active.ending || (active.interrupted && !explicit)) {
     showError(active, '请先完成当前输入；Enter 确认，Esc 取消。', focus);
     return false;
@@ -312,8 +423,22 @@ export function finishTableCell(view, {next = null, focus = false, explicit = fa
     showError(active, '表格原文已变化，不能安全提交。请按 Esc 取消后编辑原文。', true);
     return false;
   }
+  const input = active.input;
+  const resume = keepFocus && input && input.ownerDocument.activeElement === input;
+  if (resume && input.value === mount.model.rows[active.row][active.col].value) return true;
   const result = prepareCellChange(mount.model, active.row, active.col, currentValue(active));
   if (result.error) { showError(active, result.error, true); return false; }
+  if (resume) {
+    // Leading spaces may become Markdown cell padding on commit.
+    const target = result.model.rows[active.row][active.col];
+    const padding = target.from - result.from;
+    const offset = pos => Math.min(target.value.length, Math.max(0, pos - padding));
+    const rowY = active.cell.getBoundingClientRect().top - view.scrollDOM.getBoundingClientRect().top;
+    next = {row:active.row, col:active.col, selection:{
+      rowY:rowY >= 0 && rowY < view.scrollDOM.clientHeight ? rowY : null,
+      start:offset(input.selectionStart), end:offset(input.selectionEnd), direction:input.selectionDirection,
+    }};
+  }
   let transaction = null;
   if (result.changed || reveal) {
     const spec = { annotations: isolateHistory.of('full'), userEvent: 'input.table' };
@@ -336,6 +461,7 @@ export function finishTableCell(view, {next = null, focus = false, explicit = fa
   manager.active = null;
   manager.navigation = next ? {
     from: id.from, source: result.source, scope: id.scope, row: next.row, col: next.col,
+    selection:next.selection, caret:next.caret,
   } : focus && !reveal ? {
     from: id.from, source: result.source, scope: id.scope,
     row: active.row, col: active.col, focusOnly: true,
@@ -360,8 +486,7 @@ export function finishTableCell(view, {next = null, focus = false, explicit = fa
   if(reveal){manager.navigation=null;view.focus();notifySettled(view);return true;}
   if (!result.changed && manager.navigation) {
     const nav = manager.navigation; manager.navigation = null;
-    if (nav.focusOnly) focusCell(mount, nav.row, nav.col);
-    else beginCell(mount, nav.row, nav.col, {select:true});
+    navigate(mount, nav);
   }
   view.requestMeasure();
   notifySettled(view);
@@ -418,7 +543,11 @@ export function installTableCells(root, record, view, interaction) {
         event.stopPropagation(); return;
       }
       event.preventDefault(); event.stopPropagation();
-      beginCell(mount, r, c);
+      if (manager.active?.cell === cell) {
+        manager.active.input?.focus({preventScroll:true});
+        return;
+      }
+      beginCell(mount, r, c, {caret:plainCellCaret(mount,r,c,event)});
     });
     cell.addEventListener('keydown', event => {
       if (event.target !== cell || event.isComposing) return;
@@ -442,8 +571,7 @@ export function installTableCells(root, record, view, interaction) {
     manager.navigation = null;
     const focused = root.ownerDocument.activeElement;
     if (focused === root.ownerDocument.body || focused === view.contentDOM || root.contains(focused)) {
-      if (nav.focusOnly) focusCell(mount, nav.row, nav.col);
-      else beginCell(mount, nav.row, nav.col, {select:true});
+      navigate(mount, nav);
     }
     notifySettled(view);
   }

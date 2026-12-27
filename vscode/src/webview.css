@@ -1,3 +1,4 @@
+@import '../../shared/renderer/tables.css';
 /* VS Code updates these tokens without remounting the document. */
 :root{background:var(--vscode-editor-background,#fff);font:14px/1.5 var(--vscode-font-family,"Segoe UI",sans-serif)}
 *,*::before,*::after{box-sizing:border-box}
@@ -220,18 +221,11 @@ body .mds-zoom-tools .mds-diagram-status.mds-status-error:not(:empty){color:var(
   font:600 12px/1.8 var(--vscode-font-family,system-ui,sans-serif);
   white-space:nowrap; text-overflow:ellipsis; overflow:hidden; margin-bottom:3px;
 }
-#mds-main .reading-content :is(td,th) {
-  padding:8px 11px; min-width:5.5em; vertical-align:middle;
-}
-#mds-main .reading-content th {
-  background:var(--mds-subtle); border-color:var(--mds-border);
-}
-#mds-main .reading-content th:first-child {border-top-left-radius:5px}
-#mds-main .reading-content th:last-child {border-top-right-radius:5px}
 /* Local covers move with the table, exposing a fixed shadow only on
    edges with undisplayed columns. Native scrolling handles Shift+wheel. */
 #mds-main .reading-content .table-scroll {
   overscroll-behavior-inline:contain;
+  --mds-row-hover:color-mix(in srgb,var(--mds-fg) 4%,transparent);
   --mds-table-edge:color-mix(in srgb,var(--mds-fg) 25%,transparent);
   background:
     linear-gradient(var(--mds-bg),var(--mds-bg)) left / 12px 100% no-repeat local,
@@ -248,11 +242,6 @@ body .mds-zoom-tools .mds-diagram-status.mds-status-error:not(:empty){color:var(
   line-height:4px;
 }
 #mds-editor .cm-live-rich-block[data-kind=table] {padding-block:2px}
-#mds-main [data-table-editing=direct] :is(td,th):hover:not(.cm-live-cell-active) {
-  background:var(--mds-hover);
-}
-#mds-main .reading-content .cm-live-cell-active {vertical-align:top}
-#mds-main .reading-content .cm-live-cell-input {text-align:inherit}
 #mds-main .cm-live-rich-block[data-table-editing=direct] .cm-live-edit-block {
   margin-top:0; padding:2px 5px; color:var(--mds-muted);opacity:1;font-size:12px;
 }
@@ -268,7 +257,6 @@ body .mds-zoom-tools .mds-diagram-status.mds-status-error:not(:empty){color:var(
   #mds-main :is(.cm-live-h2,h2){font-size:20px}
   #mds-main :is(.cm-live-h3,h3){font-size:18px}
   #mds-main .cm-live-edit,#mds-preview {font-size:15px}
-  #mds-main .reading-content :is(td,th) {padding:8px 7px}
 }
 
 /* Align search and replacement fields and keep actions in keyboard order. */
@@ -319,23 +307,6 @@ body .mds-zoom-tools .mds-diagram-status.mds-status-error:not(:empty){color:var(
 }
 #mds-main :is(.cm-live-inline-code,.reading-content :not(pre)>code) {
   font-family:var(--mds-mono);padding:.1em .32em;border-radius:4px;
-}
-#mds-main .reading-content .table-scroll {border-radius:6px;box-shadow:0 0 0 1px var(--mds-hairline)}
-#mds-main .reading-content :is(th,td){border-color:var(--mds-hairline);font-variant-numeric:tabular-nums}
-#mds-main .reading-content tbody tr:hover{background:color-mix(in srgb,var(--mds-fg) 4%,transparent)}
-#mds-main .reading-content .cm-live-cell-active {
-  background:var(--mds-input);outline:1px solid var(--mds-focus);outline-offset:-1px;
-}
-#mds-main .reading-content .cm-live-cell-input {
-  left:0;top:0;border:0;padding:8px 11px;width:100%;border-radius:0;background:transparent;
-}
-@media(max-width:540px){#mds-main .reading-content .cm-live-cell-input{padding-inline:7px}}
-#mds-main .reading-content textarea.cm-live-cell-input {
-  field-sizing:content; height:auto; max-height:100%; top:50%; transform:translateY(-50%);
-  resize:none; white-space:pre-wrap; overflow-wrap:anywhere; scrollbar-width:thin;
-}
-#mds-main .cm-live-cell-active:has(.cm-live-cell-error:not([hidden])) textarea.cm-live-cell-input {
-  field-sizing:fixed; top:0; transform:none;
 }
 #mds-editor .cm-live-edit .cm-line.cm-live-list-row {
   padding-left:calc(2px + var(--mds-list-indent));

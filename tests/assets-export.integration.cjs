@@ -12,7 +12,7 @@ async function main() {
   const executablePath=process.env.QA_CHROMIUM_EXE||process.env.MDS_CHROMIUM_EXECUTABLE||'/usr/bin/chromium';
   if(!fss.existsSync(executablePath))throw new Error('Set QA_CHROMIUM_EXE to a local Chromium/Chrome path');
   const built=await esbuild.build({stdin:{
-    contents:"import {renderMarkdown} from './src/renderer/preview.js';import {buildExportHtml,exportDocument} from './src/renderer/export.js';window.__mdsTest={renderMarkdown,buildExportHtml,exportDocument};",
+    contents:"import {renderMarkdown} from './src/renderer/preview.js';import {buildExportHtml,exportDocument} from './shared/renderer/export.js';window.__mdsTest={renderMarkdown,buildExportHtml,exportDocument};",
     resolveDir:root,sourcefile:'assets-export-test.js'},bundle:true,platform:'browser',format:'iife',write:false,outdir:'dist-test-unused',
     loader:{'.woff2':'dataurl','.woff':'dataurl','.ttf':'dataurl','.png':'dataurl','.svg':'dataurl'},logLevel:'silent'});
   const js=built.outputFiles.find(f=>f.path.endsWith('.js')).text;

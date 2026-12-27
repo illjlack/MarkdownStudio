@@ -395,7 +395,9 @@ function securedExportHtml(input) {
     '<meta charset="utf-8"></head><body>' + html + '</body></html>';
 }
 async function makePdf(html) {
-  const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'markdown-studio-pdf-'));
+  // On Windows TEMP can use an 8.3 alias. Print from the same canonical
+  // directory used when verifying the isolated renderer's local file.
+  const tmpRoot = await fsp.mkdtemp(path.join(await fsp.realpath(os.tmpdir()), 'markdown-studio-pdf-'));
   const tempFile = path.join(tmpRoot, 'export.html');
   let printer = null;
   let ses = null;

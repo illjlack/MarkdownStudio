@@ -68,7 +68,9 @@ async function makeHost(dir,page){
  return{file,doc,external,drafts,clipboard,saves,html,close(){close.fire()},choose(p){chosen=p},set delay(v){applyDelay=v},set recoverDelay(v){recoverDelay=v},get applyStarted(){return applyStarted}};
 }
 (async()=>{
- const dir=await fs.mkdtemp(path.join(os.tmpdir(),'mds-extension-browser-'));
+ // Hosted Windows runners can use a DOS short name for TEMP. The provider
+ // expects canonical local paths, just like the asset-policy unit tests.
+ const dir=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'mds-extension-browser-'));
  const exe=process.env.QA_CHROMIUM_EXE||chromium.executablePath();
  const browser=await chromium.launch({executablePath:exe,headless:true,args:['--disable-gpu']});
  let passed=0;const errors=[],requests=[];

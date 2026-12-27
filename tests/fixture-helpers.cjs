@@ -34,7 +34,9 @@ function syntheticLongDocument(targetChars = 155000) {
 }
 function createSandbox() {
   // Unique directory in OS temp; never read or overwrite an actual user's document.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'markdown-studio-qa-'));
+  // Keep the fixture and its adjacent assets in the same canonical scope,
+  // even when Windows supplies an 8.3 spelling of the TEMP directory.
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'markdown-studio-qa-'));
   const docDir = path.join(dir, '测试目录—空格');
   const profileDir = path.join(dir, 'electron-profile');
   const outputDir = path.join(dir, 'outputs');

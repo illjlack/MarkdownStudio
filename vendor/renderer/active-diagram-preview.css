@@ -3,7 +3,8 @@
 .cm-live-active-diagram {
   box-sizing:border-box;
   width:100%; min-width:0; max-width:100%;
-  margin:8px 0 18px;
+  /* CodeMirror's line measurement includes padding but excludes margins. */
+  margin:0;
   padding:8px 12px 12px;
   border:1px solid #e0e0e0;
   border-radius:8px;
@@ -40,8 +41,13 @@
   width:100%;
 }
 /* Do not shrink extreme landscape diagrams into illegible strips. The
-   shared reading/export SVG styles are untouched; only this scroll slot has
-   the intrinsic readable floor. */
+   reading and export SVG sizes stay unchanged. Both live views scroll
+   within the graph when the labels would otherwise be too small. */
+.cm-live-rich-block[data-kind=mermaid] figure.diagram {
+  overflow-x:auto;
+  overscroll-behavior-inline:contain;
+}
+.cm-live-rich-block[data-kind=mermaid] figure.diagram > svg,
 .cm-live-active-diagram-graph > figure.diagram > svg {
   min-width:var(--mds-active-min-width,0);
 }
@@ -49,3 +55,9 @@
   outline:1px solid #b8b8b8;
   outline-offset:-1px;
 }
+.cm-live-diagram-exit {
+  float:right; position:relative; padding:0 4px;
+  border:none; background:transparent; color:var(--mds-link);
+  font:12px/1.6 var(--vscode-font-family, sans-serif); cursor:pointer;
+}
+.cm-live-diagram-exit:hover { text-decoration:underline }

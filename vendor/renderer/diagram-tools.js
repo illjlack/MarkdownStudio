@@ -15,9 +15,9 @@ const LABELS = [
   ['png','复制 PNG'],
   ['svg','复制 SVG'],
 ];
-const ZOOM_LABELS = LABELS.filter(([action]) => action !== 'zoom').concat([['close','关闭']]);
+const ZOOM_LABELS = LABELS.filter(([action]) => action !== 'zoom');
 
-function createActions(doc, labels, className) {
+function createActions(doc, labels, className, decorate) {
   const group = doc.createElement('div');
   group.className = className;
   group.dataset.mdsUi = 'true';
@@ -28,6 +28,7 @@ function createActions(doc, labels, className) {
     button.type = 'button';
     button.dataset.mdsAction = action;
     button.textContent = label;
+    decorate?.(button,action);
     if (action === 'fit' || action === 'original') button.setAttribute('aria-pressed', String(action === 'fit'));
     group.append(button);
   }
@@ -35,7 +36,7 @@ function createActions(doc, labels, className) {
   status.className = 'mds-diagram-status';
   status.setAttribute('role','status');
   status.setAttribute('aria-live','polite');
-  group.append(status);
+  group.insertBefore(status,group.querySelector('[data-mds-action="png"]'));
   return group;
 }
 
@@ -45,8 +46,9 @@ function svgIn(figure) {
 }
 
 function updateButtons(group, original) {
-  group?.querySelector('[data-mds-action="fit"]')?.setAttribute('aria-pressed',String(!original));
-  group?.querySelector('[data-mds-action="original"]')?.setAttribute('aria-pressed',String(original));
+  // The initial readable scale may be between the two explicit choices.
+  group?.querySelector('[data-mds-action="fit"]')?.setAttribute('aria-pressed',String(original===false));
+  group?.querySelector('[data-mds-action="original"]')?.setAttribute('aria-pressed',String(original===true));
 }
 
 function toImage(dataUrl, doc) {
@@ -101,10 +103,12 @@ export function installDiagramTools(container,native) {
     const status = group?.querySelector('.mds-diagram-status');
     if (!status) return;
     if (statusTimers.has(status)) clearTimeout(statusTimers.get(status));
-    status.textContent = text;
+    status.title = text;
+    status.textContent = text.replace(/^已复制 .+$/, '已复制').replace(/^已保存 PNG$/, '已保存');
     status.classList.toggle('mds-status-error',failed);
     const timer = setTimeout(() => {
       status.textContent = '';
+      status.removeAttribute('title');
       status.classList.remove('mds-status-error');
       statusTimers.delete(status);
     },failed ? 4500 : 2000);
@@ -132,15 +136,15 @@ export function installDiagramTools(container,native) {
     const {width} = svgNaturalSize(svg,figure);
     figure.style.setProperty('--mds-natural-width', width + 'px');
     figure.classList.add(TOOLS_CLASS);
-    figure.dataset.mdsDiagramTools = 'true';
     if (!svg.hasAttribute('tabindex')) {
       svg.setAttribute('tabindex','0');
       svg.dataset.mdsFocus = 'true';
     }
     if (!figure.querySelector(':scope > ' + ACTIONS_SELECTOR)) {
-      const actions = createActions(doc,native?.savePng?LABELS.concat([['save','保存 PNG']]):LABELS,'mds-diagram-actions');
+      const actions = createActions(doc,native?.savePng?LABELS.concat([['save','保存 PNG']]):LABELS,'mds-diagram-actions',native?.decorateAction);
+      figure.dataset.mdsDiagramTools = 'auto';
       figure.prepend(actions);
-      updateButtons(actions,figure.classList.contains(MODE_CLASS));
+      updateButtons(actions,null);
     }
   }
 
@@ -152,13 +156,15 @@ export function installDiagramTools(container,native) {
   }
 
   function setFigureMode(figure,original) {
+    figure.dataset.mdsDiagramTools = original ? 'original' : 'fit';
     figure.classList.toggle(MODE_CLASS,original);
     updateButtons(figure.querySelector(':scope > '+ACTIONS_SELECTOR),original);
     figure.scrollLeft = 0;
   }
 
   function setZoomMode(original) {
-    zoomBody?.classList.toggle('mds-zoom-original',original);
+    zoomImage.style.removeProperty('min-width');
+    zoomBody.classList.toggle('mds-zoom-original',original===true);
     updateButtons(zoomActions,original);
     if (zoomBody) {
       zoomBody.scrollLeft = 0;
@@ -172,9 +178,11 @@ export function installDiagramTools(container,native) {
     dialog.className = 'mds-zoom-dialog';
     dialog.dataset.mdsUi = 'true';
     dialog.setAttribute('aria-label','流程图放大预览');
-    zoomActions = createActions(doc,native?.savePng?ZOOM_LABELS.concat([['save','保存 PNG']]):ZOOM_LABELS,'mds-zoom-tools');
+    const actions=native?.savePng?ZOOM_LABELS.concat([['save','保存 PNG']]):ZOOM_LABELS;
+    zoomActions = createActions(doc,actions.concat([['close','关闭']]),'mds-zoom-tools',native?.decorateAction);
     zoomBody = doc.createElement('div');
     zoomBody.className = 'mds-zoom-body';
+    zoomBody.tabIndex = 0;
     zoomImage = doc.createElement('img');
     zoomImage.alt = '流程图';
     // Data image avoids duplicate SVG id scopes in the preview and dialog.
@@ -220,12 +228,16 @@ export function installDiagramTools(container,native) {
       zoomImage.style.setProperty('--mds-zoom-natural-width',zoomSnapshot.width+'px');
       zoomImage.width = Math.round(zoomSnapshot.width);
       zoomImage.height = Math.round(zoomSnapshot.height);
-      setZoomMode(false);
+      // Zoom relative to the current view, even if the dialog is no wider
+      // than the reading pane. Leave the immutable export snapshot alone.
+      const enlarged = Math.ceil(svg.getBoundingClientRect().width * 1.25);
+      setZoomMode(enlarged <= zoomSnapshot.width ? true : null);
+      if (enlarged > zoomSnapshot.width) zoomImage.style.minWidth = enlarged+'px';
       if (!dialog.open) {
         if (typeof dialog.showModal === 'function') dialog.showModal();
         else dialog.setAttribute('open','');
       }
-      zoomActions.querySelector('[data-mds-action="fit"]')?.focus();
+      zoomBody.focus({preventScroll:true});
     } catch {
       setStatus(figure.querySelector(ACTIONS_SELECTOR),'无法放大该图',true);
     }
@@ -249,14 +261,16 @@ export function installDiagramTools(container,native) {
   }
 
   async function performCopy(button,group,snapshot,action) {
-    button.disabled = true;
+    // Native disabled drops keyboard focus. Keep the tab stop while busy.
+    if(button.getAttribute('aria-disabled')==='true')return;
+    button.setAttribute('aria-disabled','true');
     try {
-      setStatus(group,'正在复制…');
+      setStatus(group,action==='save'?'正在保存…':'正在复制…');
       setStatus(group,await copySnapshot(snapshot,action));
     } catch {
       setStatus(group,native?.savePng?'操作未完成，可尝试复制 SVG 或保存 PNG':'复制失败，可尝试复制 SVG',true);
     } finally {
-      if (button.isConnected) button.disabled = false;
+      button.removeAttribute('aria-disabled');
     }
   }
 

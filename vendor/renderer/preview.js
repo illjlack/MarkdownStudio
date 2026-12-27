@@ -304,10 +304,17 @@ md.renderer.rules.image = (tokens,i,opts,env) => {
   return '<span class="md-image-placeholder" data-image-index="'+id+'" role="img" aria-label="'+
     escapeHtml(label || "本地图像")+'">'+escapeHtml(label || "本地图像")+'</span>';
 };
-function renderCode(t,language) {
+function renderCode(t,language,cache) {
   let code = escapeHtml(t.content);
   if (language && hljs.getLanguage(language) && t.content.length <= 100000) {
-    try { code = hljs.highlight(t.content,{language,ignoreIllegals:true}).value; } catch { /* plain text fallback */ }
+    // Identical examples share highlighting work only during this parse.
+    // Every occurrence is still sanitized and gets its own source line.
+    const key=cache && t.content.length<=4096 ? language+'\n'+t.content : null;
+    if(key && cache.has(key))code=cache.get(key);
+    else try {
+      code=hljs.highlight(t.content,{language,ignoreIllegals:true}).value;
+      if(key && cache.size<96 && code.length<=16384)cache.set(key,code);
+    } catch { /* plain text fallback */ }
   }
   return '<pre class="md-code-block"'+lineAttr(t)+'><code class="hljs" data-language="'+
     escapeHtml(language || "text")+'">'+code+'</code></pre>\n';
@@ -320,7 +327,7 @@ md.renderer.rules.fence = (tokens,i,opts,env) => {
     return '<figure class="diagram" data-diagram="'+index+'"'+lineAttr(t)+'>'+
       '<p class="diagram-placeholder">正在生成流程图…</p></figure>\n';
   }
-  return renderCode(t,mode);
+  return renderCode(t,mode,env.codeCache);
 };
 md.renderer.rules.code_block = (tokens,i) => renderCode(tokens[i],"");
 md.renderer.rules.hr = (tokens,i) => '<hr'+lineAttr(tokens[i])+'>\n';
@@ -662,7 +669,14 @@ async function hydrateImage(job,node,container,current,resolve,reserve,env) {
     const info=safeLocalPath(job.src,true);
     if(!info){
       node.dataset.assetStatus="blocked";node.dataset.imageStatus="blocked";
+      if(/^https?:/i.test(job.src))throw new Error("未加载网络图片");
+      if(/^(?:[a-z]:|[\\/])/i.test(job.src))throw new Error("请使用文档目录内的相对路径");
+      if(/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(job.src))throw new Error("图片位于文档目录之外");
       throw new Error("仅加载文档目录内的本地图片");
+    }
+    if(/\.svg$/i.test(info.basename)){
+      node.dataset.assetStatus="blocked";node.dataset.imageStatus="blocked";
+      throw new Error("本地 SVG 暂不预览，可使用 PNG");
     }
     const path=info.encoded;
     node.dataset.assetPath=path;node.dataset.assetKind="image";
@@ -702,6 +716,7 @@ async function hydrateImage(job,node,container,current,resolve,reserve,env) {
     }
     node.removeAttribute("data-image-index");
     node.textContent=(job.alt || "图片") + "（" + String(err?.message || "不可用").slice(0,100) + "）";
+    node.setAttribute("aria-label",node.textContent);
   }
 }
 async function hydrateMedia(job,node,container,current,resolve,reserve,options,env) {
@@ -861,6 +876,18 @@ function sanitizeDocument(html) {
     ALLOW_DATA_ATTR:true,RETURN_DOM_FRAGMENT:true
   });
 }
+// Use the same GFM tokenizer, inline rules and sanitizer as the full table,
+// including the Markdown escape rules for pipes. A cell is never HTML input.
+export function renderTableCell(value) {
+  const env=environment();
+  const html=md.render('| x |\n| --- |\n| '+value+' |\n',env);
+  if(env.errors.length || env.images.length || env.media.length || env.diagrams.length)return null;
+  const fragment=sanitizeDocument(html);
+  const cells=fragment.querySelectorAll('tbody td');
+  if(cells.length!==1)return null;
+  return Array.from(cells[0].childNodes);
+}
+
 function stageBlocks(fresh) {
   if(!fresh.length)return;
   // Sanitize new blocks together in one inert fragment. Internal sentinels
@@ -912,6 +939,21 @@ function releaseRecords(records,retain=new Set()){
   }
 }
 
+// Retain only completed static blocks between quick mode switches.
+// Image data, videos and attachment permissions must not outlive the view.
+export function suspendReading(container) {
+  const state=renderedBlocks.get(container);
+  if(!state)return false;
+  const keep=new Set(state.records.filter(r=>r.ready&&!r.hasAssets&&!r.env.errors.length));
+  latestRender.set(container,++renderSerial);
+  releaseRecords(state.records,keep);
+  const complete=keep.size===state.records.length;
+  state.records=[...keep];
+  const handler=attachmentHandlers.get(container);
+  if(handler){handler.current=null;handler.save=null;}
+  return complete;
+}
+
 // A caller can explicitly unmount a preview or read-only editor widget before
 // switching tabs or removing decorations. No outstanding work can subsequently
 // hydrate it, and large decoded media URLs do not remain on detached DOM.
@@ -956,6 +998,22 @@ async function withConcurrency(jobs,limit,current){
   await Promise.all(Array.from({length:Math.min(limit,jobs.length)},worker));
 }
 
+// Mermaid promises can settle in consecutive microtasks, starving paint
+// and input. Yield before a batch, then between diagrams once the time
+// budget is spent. Keep document order and let export await the full batch.
+async function renderGraphs(jobs,current){
+  let deadline=0;
+  for(const job of jobs){
+    if(!current())return;
+    if(jobs.length>1 && performance.now()>=deadline){
+      await new Promise(resolve=>setTimeout(resolve,0));
+      if(!current())return;
+      deadline=performance.now()+12;
+    }
+    await job();
+  }
+}
+
 // Hidden source/live modes need the real document outline, not an invisible
 // second resource tree. Pure parse-only analysis shares the exact heading
 // and reference rules with full preview; no DOM, assets or Mermaid work.
@@ -992,6 +1050,7 @@ export async function renderMarkdown(text,container,options={}) {
       pool.get(r.key).list.push(r);
     }
     const records=[],fresh=[];
+    const codeCache=groups.length>1?new Map():null;
     const ledger=assetLedger(container);
     for(const group of groups){
       const {key,base}=blockDescription(group);
@@ -1003,7 +1062,9 @@ export async function renderMarkdown(text,container,options={}) {
         const blockEnv=environment();
         if(env.docId)blockEnv.docId=env.docId;
         const r={key,base,env:blockEnv,nodes:[],ready:false,hasAssets:false,assetBytes:0,ledger,released:false};
+        blockEnv.codeCache=codeCache;
         r.html=md.renderer.render(group,md.options,blockEnv);
+        blockEnv.codeCache=null;
         records.push({record:r,base});fresh.push(r);stats.renderedBlocks++;
       }
     }
@@ -1084,7 +1145,7 @@ export async function renderMarkdown(text,container,options={}) {
     }
     await Promise.all([
       withConcurrency(assetJobs,3,current),
-      withConcurrency(graphJobs,1,current)
+      renderGraphs(graphJobs,current)
     ]);
     return {outline:env.outline,errors:[...env.errors,...blocks.flatMap(r=>r.env.errors)],stale:!current(),stats};
   } catch (err) {

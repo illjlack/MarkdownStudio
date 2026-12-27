@@ -66,6 +66,15 @@ function candidateText(base, patch) {
   return validateText(result) ? result : null;
 }
 
+// Both complete document versions have already been validated in the client.
+// The host independently reconstructs and validates each received patch.
+function matchesEdit(before, after, patch) {
+  return patchShape(patch) && boundary(before,patch.from) && boundary(before,patch.to) &&
+    before.length - (patch.to - patch.from) + patch.insert.length === after.length &&
+    after.startsWith(before.slice(0,patch.from)) && after.startsWith(patch.insert,patch.from) &&
+    after.endsWith(before.slice(patch.to));
+}
+
 function validatePatch(base, patch) { return candidateText(base, patch) !== null; }
 
 function applyPatch(base, patch) {
@@ -112,4 +121,4 @@ function mapOffset(offset, patch, assoc = 1) {
   return assoc < 0 ? patch.from : patch.from + patch.insert.length;
 }
 
-module.exports = { MAX_TEXT_BYTES, normalize, validateText, diff, validatePatch, applyPatch, positionAtLF, mapOffset, isSafeRevision };
+module.exports = { MAX_TEXT_BYTES, normalize, validateText, matchesEdit, diff, validatePatch, applyPatch, positionAtLF, mapOffset, isSafeRevision };

@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {MAX_TEXT_BYTES, normalize, validateText, diff, validatePatch, applyPatch, positionAtLF, mapOffset, isSafeRevision} = require('../src/sync-model.cjs');
+const {MAX_TEXT_BYTES, normalize, validateText, matchesEdit, diff, validatePatch, applyPatch, positionAtLF, mapOffset, isSafeRevision} = require('../src/sync-model.cjs');
 
 test('LF coordinates preserve CRLF source positions and UTF-16 columns', () => {
   const lf = normalize('第一行\r\nA😀乙\r\n');
@@ -104,4 +104,13 @@ test('deterministic Unicode reconstruction property', () => {
     if (local) assert.equal(applyPatch(before,local),replacement);
     else assert.equal(before,replacement);
   }
+});
+
+test('direct edits must describe both complete texts and preserve UTF-16 boundaries',()=>{
+  const before='a😀b\n中文';
+  assert.ok(matchesEdit(before,'a😀bc\n中文',{from:4,to:4,insert:'c'}));
+  assert.ok(matchesEdit(before,'a甲b\n中文',{from:1,to:3,insert:'甲'}));
+  assert.ok(!matchesEdit(before,'a😀bc\n中文',{from:3,to:3,insert:'c'}));
+  assert.ok(!matchesEdit('😀😀','😀',{from:1,to:3,insert:''}));
+  assert.ok(!matchesEdit(before,before,null));
 });

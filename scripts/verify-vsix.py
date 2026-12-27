@@ -23,7 +23,9 @@ with zipfile.ZipFile(file) as z:
   data=z.read(name)
   if src=='package.json':
    inside=json.loads(data.decode('utf8'))
-   for key in ['name','publisher','version','main','engines','contributes','activationEvents','capabilities']:
+   assert inside['extensionKind']==['workspace']
+   assert inside['contributes']['customEditors'][0]['priority']=='option'
+   for key in ['name','publisher','version','main','engines','extensionKind','contributes','activationEvents','capabilities']:
     assert inside[key]==pkg[key],key
   else:assert data==(root/src).read_bytes(),name
  identity=ET.fromstring(z.read('extension.vsixmanifest')).find('.//{*}Identity')

@@ -13,13 +13,25 @@ const MAX_QUEUE = 512;
 const MAX_HTML_BYTES = 64*1024*1024;
 const MAX_PNG_URL = 24*1024*1024;
 const equal = (a,b) => a===b;
+// The workspace extension host owns file URIs on its machine, including
+// Remote SSH and WSL. Never interpret a client/virtual URI as a host path.
 function isMarkdown(uri) {
   if (!uri || (uri.scheme!=='file'&&uri.scheme!=='untitled')) return false;
   if (uri.scheme==='file') return !uri.authority && DOC_EXT.has(path.extname(uri.fsPath).toLowerCase());
   return true;
 }
 const escape = value => String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function documentText(doc) { return model.normalize(doc.getText()); }
+// VS Code gives every content change, including undo/redo, a new version.
+// Reuse one normalized host snapshot across validation, change and ack.
+const documentCache = new WeakMap();
+function documentText(doc) {
+  const version=doc.version;
+  const cached=documentCache.get(doc);
+  if(cached && cached.version===version)return cached.text;
+  const text=model.normalize(doc.getText());
+  documentCache.set(doc,{version,text});
+  return text;
+}
 function messageHtml(webview,extensionUri) {
   const nonce=crypto.randomBytes(24).toString('base64');
   const js=webview.asWebviewUri(vscode.Uri.joinPath(extensionUri,'dist','editor.js'));
@@ -40,8 +52,8 @@ function messageHtml(webview,extensionUri) {
   ].join('; ');
   return '<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="'+escape(csp)+'"><title>Markdown Studio</title><link rel="stylesheet" href="'+escape(css.toString())+'"></head><body>'+
    '<div id="mds-conflict" role="alert" hidden><strong>检测到其他编辑位置的修改。</strong> 当前本地内容未覆盖 VS Code 文档。<span id="mds-conflict-detail"></span><div><button id="mds-recover" type="button">保留本地副本并同步</button><button id="mds-copy-draft" type="button">复制本地原文</button></div></div>'+
-   '<main id="mds-main"><div id="mds-editor" aria-label="Markdown 即时编辑器"></div><div id="mds-reading" hidden><article id="mds-preview" class="reading-content" aria-label="阅读预览"></article></div></main>'+
-   '<footer id="mds-footer"><span id="mds-status" role="status" aria-live="polite">正在连接 VS Code 文档…</span><span id="mds-position"></span><div role="group" aria-label="视图"><button id="mds-mode-live" type="button" aria-pressed="true">即时</button><button id="mds-mode-source" type="button" aria-pressed="false">源码</button><button id="mds-mode-reading" type="button" aria-pressed="false">阅读</button></div><button id="mds-save" type="button" title="保存 Markdown (Ctrl+S)">保存</button><button id="mds-export-html" type="button" title="在阅读模式导出离线 HTML" hidden>导出 HTML</button><button id="mds-refresh" type="button" title="重新加载当前文档资源">刷新资源</button></footer>'+
+   '<main id="mds-main"><div id="mds-editor" aria-label="Markdown 即时编辑器"></div><div id="mds-reading" tabindex="-1" aria-label="阅读视图" hidden><article id="mds-preview" class="reading-content" aria-label="阅读预览"></article></div></main>'+
+   '<footer id="mds-footer"><div role="group" aria-label="视图"><button id="mds-mode-live" type="button" aria-pressed="true">即时</button><button id="mds-mode-source" type="button" aria-pressed="false">源码</button><button id="mds-mode-reading" type="button" aria-pressed="false">阅读</button></div><span id="mds-status" role="status" aria-live="polite">正在连接 VS Code 文档…</span><span id="mds-position"></span><button id="mds-export-html" type="button" title="在阅读模式导出离线 HTML" hidden>导出 HTML</button><button id="mds-save" type="button" title="保存 Markdown (Ctrl+S)">保存</button><button id="mds-refresh" type="button" title="重新加载当前文档资源">刷新资源</button></footer>'+
    '<script nonce="'+nonce+'" src="'+escape(js.toString())+'"></script></body></html>';
 }
 function hasOwn(obj,key) {return Object.prototype.hasOwnProperty.call(obj,key);}
@@ -332,7 +344,7 @@ function activate(context){
     resolveCustomTextEditor(document,panel){
       const key=document.uri.toString();
       if(!isMarkdown(document.uri)){
-        panel.webview.html='<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'"><p>Markdown Studio supports local Markdown files only.</p>';return;
+        panel.webview.html='<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'"><p>请打开当前工作区所在系统中的 Markdown 文件。</p>';return;
       }
       let controller=controllers.get(key);
       if(!controller){
@@ -350,7 +362,7 @@ function activate(context){
   const open=column=>async uri=>{
     const target=uri instanceof vscode.Uri?uri:vscode.window.activeTextEditor?.document.uri;
     if(!isMarkdown(target)||(target.scheme==='untitled'&&vscode.window.activeTextEditor?.document.languageId!=='markdown')){
-      void vscode.window.showInformationMessage('请先打开一个本地 Markdown 文档。');return;
+      void vscode.window.showInformationMessage('请先打开当前工作区中的 Markdown 文档。');return;
     }
     await vscode.commands.executeCommand('vscode.openWith',target,VIEW,column);
   };

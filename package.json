@@ -2,8 +2,8 @@
   "name": "markdown-studio-editor",
   "displayName": "Markdown Studio — 即时编辑",
   "publisher": "mds-local",
-  "description": "MDS-style local-first live Markdown editor for VS Code. Edit Markdown directly with quiet reading typography, Mermaid, equations, tables and highlighted code.",
-  "version": "0.1.0",
+  "description": "在 VS Code 里即时编辑 Markdown。跟随编辑器主题，支持表格、代码高亮、Mermaid 流程图、公式与离线阅读。",
+  "version": "0.2.8",
   "private": true,
   "engines": {
     "vscode": "^1.95.0"
@@ -14,7 +14,7 @@
   "icon": "assets/app.png",
   "main": "./dist/extension.cjs",
   "extensionKind": [
-    "ui"
+    "workspace"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -100,6 +100,7 @@
     "test": "node --test tests/*.test.cjs",
     "package": "npm run build && vsce package --no-dependencies --allow-missing-repository",
     "test:browser": "node tests/browser-smoke.cjs",
+    "benchmark": "node tests/benchmark.cjs",
     "test:host": "node tests/run-extension-host.cjs",
     "postinstall": "node scripts/patch-codemirror.cjs"
   },
@@ -119,6 +120,7 @@
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.4",
+    "@lezer/highlight": "1.2.5",
     "dompurify": "3.5.2",
     "highlight.js": "11.13.0",
     "katex": "0.19.1",

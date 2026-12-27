@@ -1,5 +1,6 @@
-import { EditorSelection, EditorState, Prec, StateEffect, Transaction } from '@codemirror/state';
+import { EditorSelection, EditorState, findClusterBreak, Prec, StateEffect, Transaction } from '@codemirror/state';
 import { Decoration, EditorView, keymap, WidgetType } from '@codemirror/view';
+import { syntaxTree } from '@codemirror/language';
 import { undo, redo } from '@codemirror/commands';
 import { finishTableCell } from './table-cell-edit.js';
 
@@ -105,6 +106,9 @@ class VirtualCodeInsertion extends WidgetType {
     button.addEventListener('keydown',e=>{
       if(!current()||e.isComposing)return;
       const mod=e.ctrlKey||e.metaKey,doc=view.state.doc;
+      if(mod&&!e.altKey&&!e.shiftKey&&e.key==='Enter'){
+        e.preventDefault();e.stopPropagation();continueAfterFence(view,this.block);return;
+      }
       if(mod&&!e.altKey&&e.key.toLowerCase()==='a'){
         e.preventDefault();e.stopPropagation();
         view.dispatch({selection:EditorSelection.range(0,doc.length),userEvent:'select.keyboard'});view.focus();return;
@@ -170,15 +174,27 @@ export function renderCodeBody(ranges, block, state, interaction, epoch, languag
   // Preserve every physical newline, even for an empty body line. CM itself
   // measures and draws the body/glyphs, wrapping and indentation. No HTML -> 
   // source caret translation, no DOM replacement on body focus.
-  const doc = state.doc;
-  for (let n = doc.lineAt(bodyFrom).number; !empty&&n <= doc.lineAt(bodyTo).number; n++) {
-    ranges.push(bodyLine.range(doc.line(n).from));
+  // The canonical block already contains every LF. Avoid two document
+  // tree lookups per row, including lines in code far outside the viewport.
+  for (let pos = bodyFrom; !empty && pos <= bodyTo;) {
+    ranges.push(bodyLine.range(pos));
+    const end = block.source.indexOf('\n', pos - block.from);
+    if (end < 0) break;
+    pos = block.from + end + 1;
   }
+  addCodeWidgets(ranges, block, interaction, epoch, languageEdit, after);
+  if(!empty && !after)ranges.push(hide.range(close.from,close.to));
+}
+
+// These widgets store absolute click/keyboard targets. A shifted block can
+// map its line decorations, but must replace its controls at the new offsets.
+export function addCodeWidgets(ranges, block, interaction, epoch, languageEdit, after=false) {
+  const { open, close, empty } = block.codeFences;
   if (languageEdit !== open.from) {
     ranges.push(Decoration.replace({ widget:new CodeLanguageHeader(open,interaction,epoch), inclusive:false })
       .range(open.from,open.to));
   }
-  ranges.push(empty||after?Decoration.replace({widget:new VirtualCodeInsertion(block,after?'after':'empty',interaction,epoch),inclusive:false}).range(close.from,close.to):hide.range(close.from,close.to));
+  if(empty||after)ranges.push(Decoration.replace({widget:new VirtualCodeInsertion(block,after?'after':'empty',interaction,epoch),inclusive:false}).range(close.from,close.to));
 }
 
 // Explicit header editing is a selection-scoped interaction, not another
@@ -208,7 +224,8 @@ const bodyFences = field => state => state.field(field,false)?.blocks
   .filter(b => !!b.codeFences).map(b => b.codeFences) || [];
 
 export function mapCodeFences(f, change, languageEdit=null) {
-  const open={...f.open,from:change.mapPos(f.open.from,languageEdit===f.open.from?-1:1),to:change.mapPos(f.open.to,1),markEnd:change.mapPos(f.open.markEnd,-1)};
+  const open={...f.open,from:change.mapPos(f.open.from,languageEdit===f.open.from?-1:1),to:change.mapPos(f.open.to,1),
+    target:change.mapPos(f.open.target,1),markEnd:change.mapPos(f.open.markEnd,-1)};
   const close={...f.close,from:change.mapPos(f.close.from,1),to:change.mapPos(f.close.to,-1)};
   // Derive body endpoints from its real structural separators, never from
   // the post-insert caret. The delimiter-adjacent newline isn't body text.
@@ -222,7 +239,7 @@ export function mapCodeFences(f, change, languageEdit=null) {
 function protectedChange(tr,f,languageEdit) {
   let blocked=false;
   tr.changes.iterChanges((from,to,_a,_b,inserted)=>{
-    if(blocked)return;
+    if(blocked || to < f.open.from || from > f.close.to)return;
     const insert=inserted.toString(), insertion=from===to;
     if (from <= f.open.from && to >= f.close.to && !insertion) return;
     if (languageEdit===f.open.from && from>=f.open.from && to<=f.open.to && !insert.includes('\n')) return;
@@ -303,6 +320,27 @@ export function codeBodyProtection(field,interaction) {
     let languageEdit=before.languageEdit;
     for(const effect of tr.effects)if(effect.is(editCodeLanguage))languageEdit=effect.value;
     if(tr.docChanged && tr.annotation(Transaction.userEvent)&&!history){
+      // With no selection CM cuts a whole line, including the following
+      // newline. At the bottom of a fence that newline belongs to the
+      // closer. Remove the preceding body separator instead, keeping a
+      // real, editable blank line when this was the only line of code.
+      const {selection,doc}=tr.startState;
+      if(!composing && tr.isUserEvent('delete.cut') && selection.ranges.length===1 && selection.main.empty){
+        const line=doc.lineAt(selection.main.head);
+        const fence=fences.find(f=>!f.empty && f.bodyTo===line.to);
+        if(fence){
+          let count=0,wholeLine=false;
+          tr.changes.iterChanges((from,to,_a,_b,inserted)=>{
+            count++;
+            wholeLine=from===line.from && to===line.to+1 && !inserted.length;
+          });
+          if(count===1 && wholeLine){
+            const from=Math.max(fence.bodyFrom,line.from-1);
+            return {changes:{from,to:line.to},selection:EditorSelection.cursor(from),
+              userEvent:'delete.cut',scrollIntoView:true};
+          }
+        }
+      }
       const input=collapsedInput(tr);
       if(input&&composing&&fences.some(f=>f.empty&&input.from===f.bodyFrom||input.from===f.close.to&&f.close.to===tr.startState.doc.length))return [];
       if(input&&!composing){
@@ -337,12 +375,52 @@ export function codeBodyProtection(field,interaction) {
     // Map only selections through accepted local edits. A wholesale
     // programmatic document reset is managed by the editor facade, not here.
     if(tr.docChanged&&!tr.annotation(Transaction.userEvent))return tr;
-    const mapped=fences.map(f=>mapCodeFences(f,tr.changes,languageEdit)).filter(f=>f.open.from<f.bodyFrom&&f.bodyFrom<=f.bodyTo&&f.bodyTo<f.close.to);
+    const mapped=tr.docChanged ? fences.map(f=>mapCodeFences(f,tr.changes,languageEdit)).filter(f=>f.open.from<f.bodyFrom&&f.bodyFrom<=f.bodyTo&&f.bodyTo<f.close.to) : fences;
+    // Find and Replace Next explicitly select source text. A match wholly
+    // inside one opener must reveal it before normalization would collapse
+    // both ends of that selection onto the first body character.
+    const event=tr.annotation(Transaction.userEvent), match=tr.newSelection.main;
+    if((event==='select.search'||event==='input.replace') && tr.newSelection.ranges.length===1 && !match.empty){
+      const found=mapped.find(f=>match.from>=f.open.from && match.to<=f.open.to);
+      if(found)return [tr,{effects:editCodeLanguage.of(found.open.from),sequential:true}];
+    }
     const allowEOF=tr.isUserEvent('select.codeBoundary');
     const normalized=normalizeSelection(tr.newSelection,mapped,
       languageEdit==null?null:tr.changes.mapPos(languageEdit,-1),allowEOF,tr.newDoc.length);
     return normalized?[tr,{selection:normalized,sequential:true}]:tr;
   });
+}
+
+export function continueAfterFence(view, block) {
+  const {state}=view;
+  if(view.composing || view.compositionStarted || !finishTableCell(view,{focus:false}) || state!==view.state ||
+      state.doc.sliceString(block.from,block.to)!==block.source)return false;
+  const target=block.to+1;
+  // A caret at the next opening delimiter would be projected into its
+  // code body. Create a real text line before any adjacent non-paragraph.
+  let insertLine=target>state.doc.length;
+  if(!insertLine && state.doc.lineAt(target).length){
+    let node=syntaxTree(state).resolve(target,1);
+    while(node.parent && node.parent.name!=='Document')node=node.parent;
+    insertLine=node.name!=='Paragraph';
+  }
+  view.dispatch({
+    changes:insertLine?{from:block.to,insert:'\n'}:undefined,
+    selection:EditorSelection.cursor(target), scrollIntoView:true,
+    userEvent:insertLine?'input.leaveFence':'select.keyboard',
+  });
+  view.focus();
+  return true;
+}
+
+// A UTF-16 column copied from another line can land inside an emoji or
+// combining sequence. Keep exact caret stops and round an interior position
+// to the end of its grapheme before Enter/Delete can split the source.
+export function lineCaretAt(line, pos) {
+  if(pos<=line.from)return line.from;
+  if(pos>=line.to)return line.to;
+  const start=findClusterBreak(line.text,pos-line.from,false);
+  return line.from+findClusterBreak(line.text,start);
 }
 
 export function codeBodyNavigation(field) {
@@ -358,30 +436,36 @@ export function codeBodyNavigation(field) {
     if(!vertical)return dir>0?f.bodyFrom:f.bodyTo;
     const q=view.coordsAtPos(dir>0?line.from:line.to);
     const pos=here&&q?view.posAtCoords({x:here.left,y:(q.top+q.bottom)/2},false):null;
-    return pos==null?Math.min(line.to,line.from+Math.max(0,view.state.selection.main.head-doc.lineAt(view.state.selection.main.head).from)):
-      Math.max(line.from,Math.min(line.to,pos));
+    const head=view.state.selection.main.head;
+    return lineCaretAt(line,pos ?? (line.from+head-doc.lineAt(head).from));
   };
   const arrow=(dir,vertical,extend)=>view=>{
     if(view.composing||view.compositionStarted)return false;
     const state=view.state, selection=state.selection.main;
     if(!extend&&!selection.empty)return false;
     const fences=getFences(state), head=selection.head, line=state.doc.lineAt(head);
-    const here=vertical?view.coordsAtPos(head):null;
-    const onVisualEdge=()=>{
-      if(!vertical)return dir>0?head===line.to:head===line.from;
-      const edge=view.coordsAtPos(dir>0?line.to:line.from);
-      return !here||!edge||Math.abs(here.top-edge.top)<=3;
-    };
     for(const f of fences){
-      const inBody=head>=f.bodyFrom&&head<=f.bodyTo;
-      const first=state.doc.lineAt(f.bodyFrom).number,last=state.doc.lineAt(f.bodyTo).number;
       if(state.field(field).languageEdit===f.open.from && head>=f.open.from&&head<=f.open.to){
         if(vertical)return dispatch(view,f.bodyFrom,extend,editCodeLanguage.of(null));
         if(dir<0&&head===f.open.from||dir>0&&head===f.open.to)return true;
         return false;
       }
       if (head===f.close.to&&head===state.doc.length && dir<0) return dispatch(view,f.bodyTo,extend);
-      if(inBody&&onVisualEdge()&&(dir>0?line.number===last:line.number===first)){
+      // Only the body boundary or a directly adjacent fence can intercept
+      // this arrow. Measure wrapped-line geometry only for that one fence.
+      const inBody=head>=f.bodyFrom&&head<=f.bodyTo;
+      if(inBody ? !f.empty && (dir>0?line.to!==f.bodyTo:line.from!==f.bodyFrom)
+                : (dir>0?line.to+1!==f.open.from:line.from-1!==f.close.to))continue;
+      const here=vertical?view.coordsAtPos(head):null;
+      const rowEdge=vertical?view.coordsAtPos(dir>0?line.to:line.from):null;
+      if(vertical ? here&&rowEdge&&Math.abs(here.top-rowEdge.top)>3 : head!==(dir>0?line.to:line.from))return false;
+      if(inBody){
+        // Selecting from inside code must never copy a hidden delimiter or
+        // produce a partial fence selection that cannot be replaced.
+        if(extend && selection.anchor>=f.bodyFrom && selection.anchor<=f.bodyTo){
+          const edge=dir>0?f.bodyTo:f.bodyFrom;
+          return head===edge || dispatch(view,edge,true);
+        }
         const n=dir>0?state.doc.lineAt(f.close.to).number+1:state.doc.lineAt(f.open.from).number-1;
         if(n>state.doc.lines&&dir>0&&!extend){
           // At EOF expose a genuine *outside* insertion position. Merely
@@ -395,14 +479,11 @@ export function codeBodyNavigation(field) {
         if(vertical){
           const edge=view.coordsAtPos(target);
           const pos=here&&edge?view.posAtCoords({x:here.left,y:(edge.top+edge.bottom)/2},false):null;
-          if(pos!=null)target=Math.max(outside.from,Math.min(outside.to,pos));
+          if(pos!=null)target=lineCaretAt(outside,pos);
         }
         return dispatch(view,target,extend);
       }
-      if(!inBody&&onVisualEdge()&&(dir>0?line.number+1===state.doc.lineAt(f.open.from).number:
-          line.number-1===state.doc.lineAt(f.close.to).number)){
-        return dispatch(view,cursorIn(view,f,dir,vertical,here),extend);
-      }
+      return dispatch(view,cursorIn(view,f,dir,vertical,here),extend);
     }
     return false;
   };
@@ -474,7 +555,8 @@ export function codeHeaderFocus(field,interaction){
     if(target==null||view.hasFocus||(!update.focusChanged&&!update.docChanged&&!update.selectionSet&&!update.transactions.length))return;
     queueMicrotask(()=>{
       const value=view.state.field(field,false);
-      if(!view.dom.isConnected||view.hasFocus||value?.languageEdit!==target||
+      // The search panel retains keyboard focus while stepping through hits.
+      if(!view.dom.isConnected||view.hasFocus||view.dom.querySelector('.cm-search :focus')||value?.languageEdit!==target||
         view.composing||view.compositionStarted||interaction.isComposing?.()||interaction.destroyed?.())return;
       const f=bodyFences(field)(view.state).find(fence=>fence.open.from===target);
       view.dispatch({effects:editCodeLanguage.of(null),...(f?{selection:EditorSelection.cursor(f.bodyFrom)}:{}),

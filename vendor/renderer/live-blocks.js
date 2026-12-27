@@ -1,11 +1,11 @@
 import { EditorSelection, Prec, StateEffect, StateField } from '@codemirror/state';
-import { syntaxTree } from '@codemirror/language';
+import { syntaxTree, syntaxTreeAvailable } from '@codemirror/language';
 import { Decoration, EditorView, keymap, WidgetType } from '@codemirror/view';
 import { renderReadonlyBlock, disposeRenderedContent } from './preview.js';
-import { installTableCells, detachTableCells, finishTableCell } from './table-cell-edit.js';
+import { installTableCells, detachTableCells, finishTableCell, updateCommittedCell } from './table-cell-edit.js';
 import { inlineActivation } from './live-syntax.js';
-import { renderCodeBody, nextCodeLanguageEdit, mapCodeFences, editCodeLanguage } from './live-code-body.js';
-import { ActiveDiagramPreview } from './active-diagram-preview.js';
+import { addCodeWidgets, continueAfterFence, lineCaretAt, renderCodeBody, nextCodeLanguageEdit, mapCodeFences, editCodeLanguage } from './live-code-body.js';
+import { ActiveDiagramPreview, keepReadable } from './active-diagram-preview.js';
 
 // The editor's Markdown text remains authoritative. Rich inactive blocks are
 // disposable decorations, not HTML-backed editable surfaces. A standalone
@@ -166,9 +166,13 @@ class RichBlock extends WidgetType {
   updateDOM(dom, view, previous) {
     // A source edit before this block only moves its range. Reuse the rendered
     // DOM without refetching assets or rebuilding Mermaid.
-    if (!this.sameContent(previous)) return false;
     const record = widgetDOM.get(dom);
     if(!record||!record.alive||!Object.is(record.mountedScope,scopeOf(this.interaction)))return false;
+    if (!this.sameContent(previous)) {
+      if (this.block.kind!=='table' || previous.block.kind!=='table' ||
+          this.epoch!==previous.epoch || this.interaction!==previous.interaction ||
+          !Object.is(this.scope,previous.scope) || !updateCommittedCell(dom,view,this.block)) return false;
+    }
     record.block=this.block;
     return true;
   }
@@ -177,6 +181,10 @@ class RichBlock extends WidgetType {
     if(this.block.inline)return -1;
     if(kind==='mermaid'||kind==='image-block'||kind==='video-block')return 180;
     if (kind === 'math-block') return 64;
+    if(kind==='table'){
+      const height=this.interaction.tableHeight?.(this.block);
+      if(height)return height;
+    }
     if (kind === 'setext-heading') return 40;
     return Math.min(1400, 14 + lines * (kind === 'table' ? 30 : 22));
   }
@@ -211,9 +219,10 @@ class RichBlock extends WidgetType {
     widgetDOM.set(root,record);
     // Scope and source belong to the mounted widget instance. A tab/path or
     // asset-version change invalidates old asynchronous work even before its
-    // DOM is removed. updateDOM only reuses byte-identical Markdown content.
+    // DOM is removed. A mounted, resource-free table can also receive a
+    // validated cell update once its initial rendering has completed.
     const current=()=>record.alive&&!this.interaction.destroyed?.()&&
-      Object.is(mountedScope,scope())&&record.block.source===this.block.source;
+      Object.is(mountedScope,scope())&&(record.block.source===this.block.source || record.block.kind==='table');
     const interactive = event => !!event.target?.closest?.('video,a.mds-attachment,audio,input,textarea,[data-cell-row][data-cell-column],button:not(.cm-live-edit-block)');
     const reveal = event => {
       if(interactive(event) || (event.button!=null && event.button!==0))return;
@@ -246,6 +255,11 @@ class RichBlock extends WidgetType {
       else {
         root.dataset.renderState = 'ready';
         if(record.block.kind==='table')installTableCells(root,record,view,this.interaction);
+        if(record.block.kind==='mermaid'){
+          const graph=content.querySelector('figure.diagram');
+          const svg=graph?.querySelector(':scope > svg');
+          if(svg)keepReadable(graph,svg);
+        }
       }
       view.requestMeasure();
     }).catch(() => {
@@ -271,7 +285,7 @@ class RichBlock extends WidgetType {
   ignoreEvent() { return true; }
 }
 
-function collect(state) {
+function collect(state, cache) {
   const blocks=[];
   // Independent inline source units; ordinary caret motion must never
   // collapse unrelated math/media in the same enclosing paragraph.
@@ -296,16 +310,67 @@ function collect(state) {
     }
   }
   for(let node=syntaxTree(state).topNode.firstChild;node;node=node.nextSibling){
+    // Reuse Lezer's unchanged subtrees only for complete physical lines.
+    // Whitespace outside a node is also part of our projection. Recompute
+    // shifted code fences, which have additional absolute caret positions.
+    const whole=node.tree && state.doc.lineAt(node.from).from===node.from &&
+      state.doc.lineAt(node.to).to===node.to;
+    const cached=whole && cache.get(node.tree);
+    if(cached && (cached.from===node.from || !cached.blocks[0]?.codeFences)){
+      const offset=node.from-cached.from;
+      for(const block of cached.blocks){
+        blocks.push(offset ? {...block,from:block.from+offset,to:block.to+offset} : block);
+      }
+      continue;
+    }
+    const start=blocks.length;
     const candidate=richBlockCandidate(node,state);
     if(candidate)blocks.push(candidate);
     else if(['Paragraph','BulletList','OrderedList','Blockquote'].includes(node.name)||/^ATXHeading/.test(node.name)){
       inlineNodes(node);
     }
+    if(whole)cache.set(node.tree,{from:node.from,blocks:blocks.slice(start)});
   }
   return blocks;
 }
 
+// collect emits disjoint blocks in source order. A single caret can only
+// change the projection at the block it leaves or enters.
+function blockIndexAt(blocks, pos) {
+  let lo=0, hi=blocks.length;
+  while(lo<hi){
+    const mid=(lo+hi)>>>1;
+    if(blocks[mid].to<pos)lo=mid+1;
+    else hi=mid;
+  }
+  return blocks[lo]?.from<=pos ? lo : -1;
+}
+
+const blockAt=(blocks,pos)=>blocks[blockIndexAt(blocks,pos)] ?? null;
+
+function caretActivation(state, blocks) {
+  const {main,ranges}=state.selection;
+  // Full selections and inline boundaries need the complete owner rules.
+  if(!main.empty || ranges.length!==1)return undefined;
+  const block=blockAt(blocks,main.head);
+  if(block?.inline)return undefined;
+  // Ordinary code keeps the same body, except for "continue after" at EOF.
+  if(block?.codeFences && main.head!==state.doc.length)return null;
+  return block;
+}
+
 export function createRichBlockField(interaction) {
+  const cache=new WeakMap();
+  function inactiveRange(block, epoch) {
+    // Both boundaries stay outside the widget. Inclusive block tiles lose
+    // a physical blank line when CM reads a sibling during DOM reconciliation.
+    return Decoration.replace({widget:new RichBlock(block,interaction,epoch),
+      block:!block.inline,inclusive:false}).range(block.from,block.to);
+  }
+  function previewRange(block, epoch) {
+    return Decoration.widget({widget:new ActiveDiagramPreview(block,interaction,epoch),
+      block:true,side:1}).range(block.to);
+  }
   function compile(state, blocks, epoch, languageEdit) {
     const active = touchedLines(state);
     const revealInline = inlineActivation(state,syntaxTree(state));
@@ -319,24 +384,68 @@ export function createRichBlockField(interaction) {
         // the complete fence remains native editable Markdown. Selections
         // spanning other blocks keep only source, never many preview panes.
         if(block.kind==='mermaid'&&selected.from>=block.from&&selected.to<=block.to){
-          ranges.push(Decoration.widget({widget:new ActiveDiagramPreview(block,interaction,epoch),
-            block:true,side:1}).range(block.to));
+          ranges.push(previewRange(block,epoch));
         }
         continue;
       }
-      ranges.push(Decoration.replace({
-        widget:new RichBlock(block,interaction,epoch),block:!block.inline,
-        // Both block boundary positions must stay outside the widget.
-        // Inclusive block tiles lose a physical blank line on native DOM
-        // reconciliation when the reader traverses a sibling widget.
-        inclusive:false,
-      }).range(block.from,block.to));
+      ranges.push(inactiveRange(block,epoch));
     }
     return Decoration.set(ranges,true);
   }
+  // A single edit within one body line cannot affect other Markdown blocks
+  // if the grammar still sees the exact same opening and closing fences.
+  // Partial parses, IME, language edits and structural changes always go
+  // through the ordinary collector.
+  function updateFence(value,tr,tree) {
+    const {startState:before,state,changes}=tr;
+    if(value.invalid || value.languageEdit!=null || tr.reconfigured || tr.effects.length ||
+       !(tr.isUserEvent('input.type') || tr.isUserEvent('delete')) ||
+       before.selection.ranges.length!==1 || !before.selection.main.empty ||
+       state.selection.ranges.length!==1 || !state.selection.main.empty ||
+       before.doc.lines!==state.doc.lines || value.tree.length!==before.doc.length ||
+       tree.length!==state.doc.length || !syntaxTreeAvailable(before) || !syntaxTreeAvailable(state))return null;
+    const index=blockIndexAt(value.blocks,before.selection.main.head);
+    const old=value.blocks[index];
+    if(!old || (!old.codeFences && old.kind!=='mermaid'))return null;
+    let from,to,count=0;
+    changes.iterChangedRanges((a,b)=>{from=a;to=b;count++;});
+    if(count!==1 || before.doc.lineAt(from).to<to)return null;
+    const first=before.doc.lineAt(old.from).to, last=before.doc.lineAt(old.to).from;
+    const delta=state.doc.length-before.doc.length;
+    if(from<=first || to>=last || before.selection.main.head<=first || before.selection.main.head>=last ||
+       state.selection.main.head<=first || state.selection.main.head>=last+delta)return null;
+    let node=tree.resolve(from,1);
+    while(node.parent && node.parent.name!=='Document')node=node.parent;
+    const next=node.name==='FencedCode' && richBlockCandidate(node,state);
+    if(!next || next.from!==old.from || next.to!==old.to+delta || next.kind!==old.kind ||
+       !!next.codeFences!==!!old.codeFences)return null;
+
+    const blocks=value.blocks.slice(), add=[];
+    blocks[index]=next;
+    const preview=next.kind==='mermaid';
+    if(preview)add.push(previewRange(next,value.epoch));
+    // Map line decorations and untouched prefix chunks. Only widgets after
+    // the edit need new absolute source positions, including header clicks.
+    if(delta)for(let i=index+1;i<blocks.length;i++){
+      const b=blocks[i], shifted={...b,from:b.from+delta,to:b.to+delta};
+      if(b.codeFences){
+        shifted.codeFences=mapCodeFences(b.codeFences,changes);
+        addCodeWidgets(add,shifted,interaction,value.epoch,null);
+      }else add.push(inactiveRange(shifted,value.epoch));
+      blocks[i]=shifted;
+    }
+    let decorations=value.decorations.map(changes);
+    if(add.length)decorations=decorations.update({
+      filterFrom:preview?next.to:next.to+1,
+      filterTo:delta?state.doc.length:next.to,
+      filter:(_from,_to,decoration)=>!decoration.spec.widget,
+      add,
+    });
+    return {...value,tree,blocks,decorations};
+  }
   return StateField.define({
     create(state) {
-      const blocks = collect(state);
+      const blocks = collect(state,cache);
       return { tree:syntaxTree(state), blocks, epoch:0, languageEdit:null, decorations:compile(state,blocks,0,null), invalid:false };
     },
     update(value,tr) {
@@ -359,8 +468,29 @@ export function createRichBlockField(interaction) {
       const tree=syntaxTree(state);
       const changed=value.invalid || tr.docChanged || tree!==value.tree;
       if (!changed && !tr.selection && !refreshing && !invalidating && !tr.effects.some(effect=>effect.is(editCodeLanguage))) return value;
-      const blocks=changed ? collect(state) : value.blocks;
-      const languageEdit=nextCodeLanguageEdit(value.languageEdit,tr);
+      if(tr.docChanged){
+        const updated=updateFence(value,tr,tree);
+        if(updated)return updated;
+      }
+      const blocks=changed ? collect(state,cache) : value.blocks;
+      let languageEdit=nextCodeLanguageEdit(value.languageEdit,tr);
+      // Editing the visible Mermaid opener can turn it into a regular code
+      // header on the first keystroke. Keep that same line editable until
+      // the user leaves it, including after a deferred composition refresh.
+      if(languageEdit==null && (value.invalid || tr.docChanged && (tr.isUserEvent('input') || tr.isUserEvent('delete'))) &&
+         tr.startState.selection.ranges.length===1 && state.selection.ranges.length===1){
+        const before=tr.startState.selection.main;
+        const previous=blockAt(value.blocks,before.from);
+        const open=blockAt(blocks,state.selection.main.from)?.codeFences?.open;
+        if(previous?.kind==='mermaid' && open?.from===previous.from &&
+           before.to<=tr.startState.doc.lineAt(previous.from).to){
+          languageEdit=nextCodeLanguageEdit(previous.from,tr);
+        }
+      }
+      if(!changed && !refreshing && !invalidating && languageEdit===value.languageEdit){
+        const active=caretActivation(state,blocks);
+        if(active!==undefined && active===caretActivation(tr.startState,blocks))return value;
+      }
       return {tree,blocks,epoch,languageEdit,decorations:compile(state,blocks,epoch,languageEdit),invalid:false};
     },
     provide: field=>EditorView.decorations.from(field, value=>value.decorations),
@@ -376,20 +506,17 @@ export function richBlockNavigation(field) {
     const {state}=view, selection=state.selection.main;
     if(!extend&&!selection.empty)return false;
     const line=state.doc.lineAt(selection.head);
+    const target=line.number+direction;
+    if(target<1||target>state.doc.lines)return false;
+    const block=blockAt(state.field(field).blocks,direction>0?line.to+1:line.from-1);
+    if(!block||block.inline||block.codeFences||intersects(block,touchedLines(state)))return false;
     if(vertical){
       const here=view.coordsAtPos(selection.head);
       const edge=view.coordsAtPos(direction>0?line.to:line.from);
       if(here&&edge&&Math.abs(here.top-edge.top)>3)return false;
     }else if(direction>0?selection.head!==line.to:selection.head!==line.from)return false;
-    const target=line.number+direction;
-    if(target<1||target>state.doc.lines)return false;
-    const active=touchedLines(state);
-    const block=state.field(field).blocks.find(candidate=>!candidate.inline&&!candidate.codeFences&&
-      state.doc.lineAt(direction>0?candidate.from:candidate.to).number===target&&
-      !intersects(candidate,active));
-    if(!block)return false;
     const next=state.doc.line(target);
-    const head=vertical?Math.min(next.to,next.from+selection.head-line.from):
+    const head=vertical?lineCaretAt(next,next.from+selection.head-line.from):
       direction>0?block.from:block.to;
     view.dispatch({
       selection:EditorSelection.range(extend?selection.anchor:head,head),
@@ -409,7 +536,18 @@ export function richBlockNavigation(field) {
       scrollIntoView:true,userEvent:'select.keyboard'});
     return true;
   };
+  // Enter remains a native newline inside code. Mod-Enter explicitly
+  // moves beyond a complete fence to a safe paragraph or new text line.
+  const leaveFence=view=>{
+    const {state}=view, caret=state.selection.main;
+    if(view.composing||view.compositionStarted||!caret.empty||state.selection.ranges.length!==1)return false;
+    const block=blockAt(state.field(field).blocks,caret.head);
+    if(!block || (block.kind!=='mermaid' && !block.codeFences))return false;
+    continueAfterFence(view,block);
+    return true;
+  };
   return Prec.high(keymap.of([
+    {key:'Mod-Enter',run:leaveFence},
     {key:'Home',run:logicalBoundary(false,false),shift:logicalBoundary(false,true)},
     {key:'End',run:logicalBoundary(true,false),shift:logicalBoundary(true,true)},
     {key:'ArrowDown',run:move(1,true,false),shift:move(1,true,true)},

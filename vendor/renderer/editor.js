@@ -3,7 +3,8 @@ import {
   EditorView, drawSelection, dropCursor, highlightActiveLine,
   highlightActiveLineGutter, keymap, lineNumbers, placeholder,
 } from '@codemirror/view';
-import { defaultHighlightStyle, indentOnInput, StreamLanguage, syntaxHighlighting } from '@codemirror/language';
+import { classHighlighter } from '@lezer/highlight';
+import { ensureSyntaxTree, indentOnInput, StreamLanguage, syntaxHighlighting } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { javascriptLanguage, typescriptLanguage, jsxLanguage, tsxLanguage } from '@codemirror/lang-javascript';
 import { cssLanguage } from '@codemirror/lang-css';
@@ -18,7 +19,7 @@ import {
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { liveEditExtension, liveInvalidateAssets, liveMathGrammar } from './live-edit.js';
 import { focusVirtualCodeInsertion } from './live-code-body.js';
-import { tableCellInputPending, isTableCellEditing, finishTableCell, focusActiveTableCell, destroyTableCellManager } from './table-cell-edit.js';
+import { tableCellInputPending, isTableCellEditing, finishTableCell, focusActiveTableCell, restoreVisibleTableCell, destroyTableCellManager, committedTableHeight } from './table-cell-edit.js';
 
 // Markdown is the canonical document. Loading another file resets the previous
 // history and never reports a programmatic replacement as a user edit.
@@ -38,43 +39,43 @@ const bound = (number, minimum, maximum) => Math.min(maximum, Math.max(minimum, 
 
 const editorTheme = EditorView.theme({
   '&': {
-    height: '100%', width: '100%', minHeight: '0', color: '#242424',
-    backgroundColor: '#fff', fontSize: '14px',
-    fontFamily: "'Cascadia Code', Consolas, 'Microsoft YaHei UI', monospace",
+    height: '100%', width: '100%', minHeight: '0', color: 'var(--mds-fg)',
+    backgroundColor: 'var(--mds-bg)', fontSize: 'var(--vscode-editor-font-size, 14px)',
+    fontFamily: 'var(--mds-mono)',
   },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': { overflow: 'auto', lineHeight: '1.72', fontFamily: 'inherit' },
-  '.cm-content': { padding: '20px 15px 60px', caretColor: '#171717' },
+  '.cm-content': { padding: '20px 15px 60px', caretColor: 'var(--mds-caret)' },
   '.cm-line': { padding: '0 4px' },
-  '.cm-gutters': { backgroundColor: '#fafafa', color: '#a0a0a0', borderRight: '1px solid #eee' },
+  '.cm-gutters': { backgroundColor: 'var(--vscode-editorGutter-background, var(--mds-bg))', color: 'var(--vscode-editorLineNumber-foreground, var(--mds-muted))', borderRight: '1px solid var(--mds-border)' },
   '.cm-lineNumbers .cm-gutterElement': { padding: '0 9px 0 7px' },
-  '.cm-activeLine': { backgroundColor: 'rgba(32, 32, 32, 0.035)' },
-  '.cm-activeLineGutter': { backgroundColor: '#efefef', color: '#585858' },
-  '.cm-cursor, .cm-dropCursor': { borderLeftColor: '#2e2e2e' },
-  '.cm-placeholder': { color: '#aaa', fontStyle: 'normal' },
-  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { backgroundColor: '#dce6f8' },
-  '.cm-selectionMatch': { backgroundColor: '#e8eef8' },
-  '.cm-searchMatch': { backgroundColor: '#fff0b9', outline: '1px solid #eed58a' },
-  '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: '#ffdd83' },
+  '.cm-activeLine': { backgroundColor: 'var(--vscode-editor-lineHighlightBackground, var(--mds-subtle))' },
+  '.cm-activeLineGutter': { backgroundColor: 'var(--mds-subtle)', color: 'var(--vscode-editorLineNumber-activeForeground, var(--mds-fg))' },
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--mds-caret)' },
+  '.cm-placeholder': { color: 'var(--mds-muted)', fontStyle: 'normal' },
+  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { backgroundColor: 'var(--vscode-editor-selectionBackground, #acd6ff)' },
+  '.cm-selectionMatch': { backgroundColor: 'var(--vscode-editor-selectionHighlightBackground, var(--mds-subtle))' },
+  '.cm-searchMatch': { backgroundColor: 'var(--vscode-editor-findMatchHighlightBackground, #e9a40055)', outline: '1px solid var(--vscode-editor-findMatchBorder, var(--mds-focus))' },
+  '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'var(--vscode-editor-findMatchBackground, #e9a40088)' },
   '.cm-panels': {
-    backgroundColor: '#fafafa', color: '#333',
+    backgroundColor: 'var(--mds-panel)', color: 'var(--mds-fg)',
     fontFamily: 'system-ui, "Microsoft YaHei UI", sans-serif',
   },
-  '.cm-panels.cm-panels-bottom': { borderTop: '1px solid #ddd' },
+  '.cm-panels.cm-panels-bottom': { borderTop: '1px solid var(--mds-border)' },
   '.cm-panel.cm-search': { padding: '9px 32px 8px 10px', lineHeight: '1.9' },
   '.cm-panel.cm-search input.cm-textfield': {
-    border: '1px solid #d1d1d1', borderRadius: '4px', background: '#fff',
+    border: '1px solid var(--mds-border)', borderRadius: '4px', background: 'var(--mds-input)', color: 'var(--mds-input-fg)',
     padding: '4px 6px', maxWidth: 'min(35vw, 180px)',
   },
   '.cm-panel.cm-search button.cm-button': {
-    border: '1px solid #ddd', borderRadius: '4px', background: '#fff',
-    color: '#333', padding: '3px 8px',
+    border: '1px solid var(--mds-border)', borderRadius: '4px', background: 'var(--mds-bg)',
+    color: 'var(--mds-fg)', padding: '3px 8px',
   },
 });
 
 const phrases = EditorState.phrases.of({
   Find: '查找', Replace: '替换', next: '下一个', previous: '上一个',
-  all: '全部', 'match case': '区分大小写', regexp: '正则', word: '整词',
+  all: '全选', 'match case': '区分大小写', regexp: '正则', 'by word': '整词',
   replace: '替换', 'replace all': '全部替换', close: '关闭',
   'Go to line': '跳转到行', go: '跳转',
 });
@@ -244,11 +245,12 @@ function formatMarkdown(view, kind) {
 }
 
 /** Selection callbacks receive (line, column, offset), with 1-based line/column. */
-export function createEditor(container, { onChange, onSelectionChange, liveEdit = false, resolveAsset, resolveMedia, saveAttachment, assetScope, onHostHistory } = {}) {
+export function createEditor(container, { onChange, onSelectionChange, onCellState, liveEdit = false, resolveAsset, resolveMedia, saveAttachment, assetScope, onHostHistory } = {}) {
   if (!container || typeof container.appendChild !== 'function') {
     throw new TypeError('createEditor requires a DOM container');
   }
   let view;
+  let pendingSearch,searchFrame, alignTableFrame, modeCell, pendingCellMount;
   const snapshots = new WeakMap();
   const liveMode = new Compartment();
   let liveEnabled = !!liveEdit;
@@ -260,7 +262,9 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
   // Stable closure for all per-tab EditorStates from this facade. Widgets
   // are mounted only in live mode and stale rendering stops on destroy.
   const liveExtensions = liveEditExtension({
-    resolveAsset, resolveMedia, saveAttachment, assetScope,
+    resolveAsset, resolveMedia, saveAttachment, assetScope, onHostHistory, onCellState,
+    tableHeight: block => committedTableHeight(view, block),
+    onTableReady: from => pendingCellMount?.(from),
     isComposing: () => composing || !!view?.compositionStarted || !!view?.composing,
     destroyed: () => destroyed,
   });
@@ -274,13 +278,22 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     const line = state.doc.lineAt(offset);
     onSelectionChange?.(line.number, offset - line.from + 1, offset);
   }
-  function flushUserEdit() {
+  function flushUserEdit(changes) {
     if (!view || destroyed || !pendingUserEdit) return;
     pendingUserEdit = false;
     const text = view.state.doc.toString();
     if (text === lastText) return;
     lastText = text;
-    onChange?.(text);
+    // A single native edit already has LF/UTF-16 coordinates. Composition
+    // and multi-range updates continue through the full text diff.
+    let patch;
+    if(changes){
+      let count=0;
+      changes.iterChanges((from,to,_a,_b,inserted)=>{
+        patch=++count===1 ? {from,to,insert:inserted.toString()} : undefined;
+      });
+    }
+    onChange?.(text,patch);
   }
   function invalidatePending(text) {
     clearTimer();
@@ -302,9 +315,20 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     indentOnInput(),
     highlightActiveLine(),
     highlightSelectionMatches(),
-    search({ top: false }),
+    search({
+      top: false,
+      scrollToMatch(range, editor) {
+        if (!liveEnabled) return EditorView.scrollIntoView(range);
+        // On a cold search, unparsed tables above the match can grow as
+        // widgets mount. Give the parser one frame to catch up, then leave
+        // space on both sides for wrapped rows.
+        ensureSyntaxTree(editor.state, Math.min(range.to, editor.state.doc.length), 16);
+        pendingSearch={range,until:performance.now()+1000};
+        return EditorView.scrollIntoView(range, { y: 'center' });
+      },
+    }),
     markdown({ base: markdownLanguage, codeLanguages: languageForFence, extensions: liveMathGrammar }),
-    syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+    syntaxHighlighting(classHighlighter, { fallback: true }),
     EditorView.lineWrapping,
     placeholder('在这里编写 Markdown...'),
     editorTheme,
@@ -381,17 +405,23 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
       },
     }),
     EditorView.updateListener.of((update) => {
+      if(pendingSearch){
+        if(update.docChanged||!liveEnabled||!update.state.selection.main.eq(pendingSearch.range))cancelSearchScroll();
+        else if(update.geometryChanged||update.viewportChanged)checkSearchLayout();
+      }
       if (update.docChanged) {
+        modeCell=pendingCellMount=null;
         const userChange = update.transactions.some(
           (transaction) => transaction.docChanged && !transaction.annotation(programmaticLoad),
         );
         if (userChange) {
+          const single=!pendingUserEdit && update.transactions.length===1;
           pendingUserEdit = true;
           // Hold preview/dirty callbacks during composition. No DOM rewriting,
           // selection forcing, or editor recreation during ordinary input.
           if (!composing && !update.view.composing) {
             clearTimer();
-            flushUserEdit();
+            flushUserEdit(single ? update.changes : null);
           }
         }
       }
@@ -407,6 +437,34 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
   });
   view = new EditorView({ state: createState(''), parent: container });
 
+  // Tables may replace estimated heights as the parser reaches a distant
+  // match. Only keep that match visible while the layout settles. Never
+  // scroll back after the user moves the caret or starts scrolling.
+  function cancelSearchScroll() {
+    if(searchFrame!==undefined)cancelAnimationFrame(searchFrame);
+    searchFrame=undefined;
+    pendingSearch=undefined;
+  }
+  function checkSearchLayout(){
+    if(searchFrame!==undefined||!pendingSearch)return;
+    searchFrame=requestAnimationFrame(()=>{
+      searchFrame=undefined;
+      if(!pendingSearch)return;
+      const {range,until}=pendingSearch;
+      if(destroyed||!liveEnabled||performance.now()>until||
+          !view.state.selection.main.eq(range)||!view.scrollDOM.clientHeight){
+        cancelSearchScroll();return;
+      }
+      const box=view.coordsAtPos(range.head);
+      const viewport=view.scrollDOM.getBoundingClientRect();
+      if(box && (box.bottom>viewport.bottom||box.top<viewport.top)){
+        view.dispatch({effects:EditorView.scrollIntoView(range,{y:'center'})});
+      }
+    });
+  }
+  for(const event of ['wheel','pointerdown','touchstart']){
+    view.dom.addEventListener(event,cancelSearchScroll,{capture:true,passive:true});
+  }
   function normalizeProjectedCaret(){
     if(!liveEnabled)return;
     const selection=view.state.selection;
@@ -420,10 +478,41 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
   function requireAlive() {
     if (destroyed) throw new Error('Markdown editor has been destroyed');
   }
+  // A rendered GFM table is one CodeMirror widget, even when the rows
+  // span many viewports. Its row source lines are relative to the widget.
+  function tableAtLine(line) {
+    if(!liveEnabled)return;
+    for(const root of view.contentDOM.querySelectorAll('.cm-live-rich-block[data-kind=table]')){
+      const rows=root.querySelector('table')?.rows;
+      if(!rows?.length)continue;
+      const first=view.state.doc.lineAt(view.posAtDOM(root)).number;
+      if(line>=first && line<=first+Number(rows[rows.length-1].dataset.sourceLine)-1)
+        return {first,rows};
+    }
+  }
+  function rowAt(rows,value,key){
+    let lo=0,hi=rows.length-1;
+    while(lo<hi){
+      const mid=(lo+hi)>>>1;
+      if(key(rows[mid])<value)lo=mid+1;
+      else hi=mid;
+    }
+    return rows[lo];
+  }
   const busyComposition = () => composing || view.composing || view.compositionStarted || pendingUserEdit;
+  // A save or mode switch can arrive between compositionend and its
+  // zero-delay flush. Include the completed word in this same command.
+  function finishCompositionForAction() {
+    if (composing || view.composing || view.compositionStarted) return false;
+    if (pendingUserEdit && compositionTimer !== null) {
+      clearTimer();
+      flushUserEdit();
+    }
+    return !pendingUserEdit;
+  }
   // Staged cell input is committed at explicit lifecycle boundaries, never
   // silently dropped when a document or its visual mode changes.
-  const settleInput = () => !busyComposition() && finishTableCell(view,{focus:false});
+  const settleInput = (keepFocus=false) => finishCompositionForAction() && finishTableCell(view,{keepFocus});
 
   return {
     getText() {
@@ -437,6 +526,76 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     isTableCellEditing() {
       requireAlive();
       return isTableCellEditing(view);
+    },
+    prepareModeSwitch() {
+      requireAlive();
+      if(!finishCompositionForAction())return false;
+      // Reading hides the editor with its live extensions disabled. Keep
+      // the committed cell until the next visible editor consumes it.
+      if(liveEnabled)modeCell=null;
+      return finishTableCell(view,{remember:cell=>{modeCell=cell;}});
+    },
+    // Scroll with the visible Markdown, even when the insertion cursor
+    // was left at the start of a long document. Never change the selection.
+    viewportLine() {
+      requireAlive();
+      const scroll=view.scrollDOM;
+      if(scroll.scrollTop<2)return 1;
+      const center=scroll.getBoundingClientRect().top+scroll.clientHeight/2-view.documentTop;
+      const block=view.lineBlockAtHeight(Math.max(0,center));
+      const line=view.state.doc.lineAt(block.from).number;
+      if(block.height>scroll.clientHeight){
+        const table=tableAtLine(line);
+        if(table){
+          const row=rowAt(table.rows,center+view.documentTop,r=>r.getBoundingClientRect().bottom);
+          return table.first+Number(row.dataset.sourceLine)-1;
+        }
+      }
+      return line;
+    },
+    showViewportLine(line) {
+      requireAlive();
+      cancelSearchScroll();
+      cancelAnimationFrame(alignTableFrame);
+      const doc=view.state.doc;
+      const cell=modeCell?.doc===doc?modeCell:null;
+      modeCell=null;
+      if(line<=1)view.scrollDOM.scrollTop=0;
+      else {
+        const pos=doc.line(bound(line,1,doc.lines)).from;
+        view.dispatch({effects:EditorView.scrollIntoView(pos,{y:'center'})});
+      }
+      pendingCellMount=null;
+      if(!cell && (!liveEnabled || line<=1))return;
+      const selection=view.state.selection;
+      const align=()=>{
+        if(destroyed||view.state.doc!==doc||!view.scrollDOM.clientHeight)return;
+        const table=line>1 && tableAtLine(line);
+        if(table && table.rows[0].closest('table').offsetHeight>=view.scrollDOM.clientHeight){
+          const row=rowAt(table.rows,line-table.first+1,r=>Number(r.dataset.sourceLine));
+          view.scrollDOM.scrollTop+=row.getBoundingClientRect().top-view.scrollDOM.getBoundingClientRect().top-view.scrollDOM.clientHeight/2;
+        }
+        if(!cell || !view.hasFocus || !view.state.selection.eq(selection))return;
+        if(liveEnabled){restoreVisibleTableCell(view,cell);return;}
+        const {position,selection:{start,end,direction}}=cell;
+        const rect=view.coordsAtPos(position+end),viewport=view.scrollDOM.getBoundingClientRect();
+        if(!rect || rect.bottom<=viewport.top || rect.top>=viewport.bottom)return;
+        const a=position+start,b=position+end;
+        view.dispatch({selection:direction==='backward'?EditorSelection.single(b,a):EditorSelection.single(a,b)});
+      };
+      // A keystroke can arrive before the next frame. Flush CM's scroll
+      // measurement now for an active cell, then restore the exact input
+      // as soon as the matching table has been rendered.
+      if(!liveEnabled){align();return;}
+      if(cell){
+        pendingCellMount=from=>{
+          if(from!==cell.from)return;
+          pendingCellMount=null;
+          align();
+        };
+        view.coordsAtPos(cell.position);
+      }
+      alignTableFrame=requestAnimationFrame(()=>{pendingCellMount=null;align();});
     },
     getSelection() {
       requireAlive();
@@ -512,9 +671,9 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
         });
       }
     },
-    settleInput() {
+    settleInput(keepFocus=false) {
       requireAlive();
-      return settleInput();
+      return settleInput(keepFocus);
     },
     // Extension adapter: the VS Code TextDocument owns history and saved text.
     // A validated authoritative host edit must not be blocked by the local
@@ -547,8 +706,14 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
       requireAlive();
       return liveEnabled;
     },
-    refreshLiveEdit() {
+    refreshLiveEdit(resumeCell=false) {
       requireAlive();
+      // A resource refresh creates a new asset scope for this same document.
+      // Only carry a freshly committed, focused cell across that boundary.
+      modeCell=resumeCell && modeCell?.doc===view.state.doc
+        ? {...modeCell,scope:typeof assetScope==='function'?assetScope():assetScope} : null;
+      pendingCellMount=null;
+      cancelAnimationFrame(alignTableFrame);
       if (!liveEnabled) return true;
       if (!settleInput()) return false;
       view.dispatch({effects:liveInvalidateAssets.of(null)});
@@ -604,6 +769,9 @@ export function createEditor(container, { onChange, onSelectionChange, liveEdit 
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      modeCell=pendingCellMount=null;
+      cancelSearchScroll();
+      cancelAnimationFrame(alignTableFrame);
       clearTimer();
       destroyTableCellManager(view);
       view.destroy();

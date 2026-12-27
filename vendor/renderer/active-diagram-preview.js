@@ -1,5 +1,6 @@
 import {WidgetType} from '@codemirror/view';
 import {renderReadonlyBlock,disposeRenderedContent} from './preview.js';
+import {continueAfterFence} from './live-code-body.js';
 import './active-diagram-preview.css';
 
 // A zero-length widget placed after a closed Mermaid fence by live-blocks.
@@ -45,7 +46,8 @@ function showState(record,state,detail=''){
   root.setAttribute('aria-busy',String(state==='pending'||state==='composing'));
 }
 function renderStatus(record){
-  record.status.textContent=record.statusBase+(record.horizontalScroll?' · 左右滚动':'');
+  const message=record.statusBase+(record.horizontalScroll?' · 左右滚动':'');
+  if (message!==record.status.textContent) record.status.textContent=message;
   record.status.title=record.statusDetail||record.status.textContent;
 }
 function updateScrollability(record){
@@ -64,7 +66,7 @@ function updateScrollability(record){
   }
   renderStatus(record);
 }
-function keepReadable(figure,svg){
+export function keepReadable(figure,svg){
   const width=Number(figure.dataset.naturalWidth);
   if(Number.isFinite(width)&&width>0&&width<=100000){
     // CSS min-width overrides max-width only when necessary; the original
@@ -192,7 +194,16 @@ export class ActiveDiagramPreview extends WidgetType {
     status.setAttribute('aria-live','polite');
     const graph=doc.createElement('div');
     graph.className='cm-live-active-diagram-graph reading-content mds-readonly-block';
-    root.append(status,graph);
+    const resume=doc.createElement('button');
+    resume.type='button';
+    resume.className='cm-live-diagram-exit';
+    resume.textContent='继续正文';
+    resume.title='移到流程图后的正文，必要时新增一行 (Ctrl+Enter)';
+    resume.addEventListener('click',()=>{
+      if(!sourceIsCurrent(record)||composing(record))return;
+      continueAfterFence(view,record.block);
+    });
+    root.append(resume,status,graph);
     const record={root,status,graph,view,block:this.block,interaction:this.interaction,
       scope:this.scope,epoch:this.epoch,alive:true,composing:false,version:0,
       timer:null,stage:null,goodSource:null,horizontalScroll:false,statusBase:'',statusDetail:''};

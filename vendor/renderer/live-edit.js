@@ -161,7 +161,23 @@ function addListMarker(ranges,node,state) {
   const markerText=state.doc.sliceString(marker.from,marker.to);
   const isBullet=/^[-+*]$/.test(markerText);
   const task=kids[1]?.name==='Task'?kids[1].firstChild:null;
-  if(task?.name==='TaskMarker' && /^\[[ xX]\]$/.test(state.doc.sliceString(task.from,task.to))) {
+  const checkedTask=task?.name==='TaskMarker' && /^\[[ xX]\]$/.test(state.doc.sliceString(task.from,task.to));
+  // Hang soft wraps under the text. Use font-relative widths, not a DOM
+  // measurement on every keystroke. Keep quoted and tabbed prefixes literal.
+  const line=state.doc.lineAt(marker.from),depth=marker.from-line.from;
+  const end=checkedTask?task.to:marker.to;
+  if(depth<=24 && /^ *$/.test(line.text.slice(0,depth)) && end<line.to){
+    const gap=/^ +/.exec(line.text.slice(end-line.from,end-line.from+4))?.[0].length;
+    if(gap){
+      const digits=isBullet?0:markerText.length-1;
+      const mark=isBullet?(checkedTask?0:.55):.24;
+      const width=mark+(checkedTask?1.035:0)+(depth+gap+(checkedTask&&!isBullet?1:0))*.27;
+      ranges.push(Decoration.line({class:'cm-live-list-row',attributes:{
+        style:'--mds-list-indent:calc('+digits+'ch + '+width.toFixed(3)+'em)',
+      }}).range(line.from));
+    }
+  }
+  if(checkedTask) {
     if(sourceTouched({from:marker.from,to:task.to},state.selection))return true;
     if(isBullet)addHidden(ranges,marker.from,task.from);
     else ranges.push(orderedMark.range(marker.from,marker.to));
@@ -347,8 +363,8 @@ const livePlugin = ViewPlugin.fromClass(class {
 
 const liveTheme = EditorView.theme({
   '&': {
-    backgroundColor: '#fff',
-    color: '#202124',
+    backgroundColor: 'var(--mds-bg)',
+    color: 'var(--mds-fg)',
     fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
     fontSize: '16px',
   },
@@ -368,34 +384,36 @@ const liveTheme = EditorView.theme({
   // Live mode has a clean reading canvas, even on the active line. Source
   // mode retains the conventional active-line highlight.
   '.cm-line.cm-activeLine': { backgroundColor: 'transparent' },
-  '.cm-live-source-marker': { color: '#858585', fontWeight: '400', fontStyle:'normal', textDecoration:'none' },
-  '.cm-live-inline-math-source': { color:'#454545', fontFamily:'"Cascadia Code", Consolas, monospace',fontSize:'.95em' },
-  '.cm-live-heading': { fontWeight: '700', color: '#212121', lineHeight: '1.35' },
+  '.cm-live-source-marker': { color: 'var(--mds-muted)', fontWeight: '400', fontStyle:'normal', textDecoration:'none' },
+  '.cm-live-inline-math-source': { color:'var(--mds-fg)', fontFamily:'var(--mds-mono)',fontSize:'.95em' },
+  '.cm-live-heading': { fontWeight: '700', color: 'var(--mds-fg)', lineHeight: '1.35' },
   '.cm-live-heading span': { textDecoration: 'none' },
   '.cm-live-h1': { fontSize: '26px' },
   '.cm-live-h2': { fontSize: '23px' },
   '.cm-live-h3': { fontSize: '19px' },
   '.cm-live-h4': { fontSize: '17px' },
   '.cm-live-h5': { fontSize: '16px' },
-  '.cm-live-h6': { fontSize: '15px', color: '#555' },
+  '.cm-live-h6': { fontSize: '15px', color: 'var(--mds-muted)' },
   '.cm-live-strong': { fontWeight: '650', color: 'inherit' },
   '.cm-live-emphasis': { fontStyle: 'italic', color: 'inherit' },
   '.cm-live-strike': {textDecoration:'line-through'},
-  '.cm-live-link': {textDecoration:'underline',textDecorationColor:'#bcbcbc',textUnderlineOffset:'3px'},
-  '.cm-live-quote': {borderLeft:'3px solid #d2d2d2',paddingLeft:'14px',color:'#4d4d4d'},
+  '.cm-live-link': {textDecoration:'underline',textDecorationColor:'var(--mds-border)',textUnderlineOffset:'3px'},
+  '.cm-live-quote': {borderLeft:'3px solid var(--mds-border)',paddingLeft:'14px',color:'var(--mds-fg)'},
   '.cm-live-task-box': {display:'inline-flex',alignItems:'center',justifyContent:'center',
-    width:'1em',height:'1em',padding:'0',marginRight:'.15em',border:'1px solid #aaa',borderRadius:'3px',
-    fontSize:'.9em',lineHeight:'1',verticalAlign:'-.05em',color:'#444',background:'#fff',cursor:'pointer'},
-  '.cm-live-task-box.is-checked': {background:'#f1f1f1'},
+    width:'1em',height:'1em',padding:'0',marginRight:'.15em',border:'1px solid var(--mds-border)',borderRadius:'3px',
+    fontSize:'.9em',lineHeight:'1',verticalAlign:'-.05em',color:'var(--mds-fg)',background:'var(--mds-bg)',cursor:'pointer'},
+  '.cm-live-task-box.is-checked': {background:'var(--mds-subtle)'},
+  // CM measures widget border boxes. Vertical margins are missing from its
+  // height map and cause clicks below tables/diagrams to hit the wrong row.
   '.cm-live-rich-block': {position:'relative',maxWidth:'100%',minWidth:'0',whiteSpace:'normal',
-    cursor:'text',margin:'6px 0'},
+    cursor:'text',margin:'0',padding:'6px 0'},
   '.cm-live-rich-content': {width:'100%',maxWidth:'none',minWidth:'0',boxSizing:'border-box',
     padding:'0',margin:'0',whiteSpace:'normal',fontFamily:'inherit',background:'transparent'},
-  '.cm-live-block-loading': {margin:'0',padding:'8px',border:'1px solid #eee',background:'#fafafa',
+  '.cm-live-block-loading': {margin:'0',padding:'8px',border:'1px solid var(--mds-border)',background:'var(--mds-code)',
     borderRadius:'4px',fontSize:'.9em',whiteSpace:'pre-wrap',overflowWrap:'anywhere'},
   '.cm-live-edit-block': {position:'absolute',zIndex:1,top:'0',right:'0',padding:'3px 8px',
-    border:'1px solid #ddd',borderRadius:'4px',fontFamily:'inherit',fontSize:'12px',color:'#444',
-    background:'#fff',opacity:'0',cursor:'pointer'},
+    border:'1px solid var(--mds-border)',borderRadius:'4px',fontFamily:'inherit',fontSize:'12px',color:'var(--mds-fg)',
+    background:'var(--mds-bg)',opacity:'0',cursor:'pointer'},
   '.cm-live-rich-block:hover .cm-live-edit-block, .cm-live-rich-block:focus-within .cm-live-edit-block': {opacity:'1'},
   '.cm-live-rich-block[data-kind=fenced-code] pre': {maxHeight:'min(65vh, 720px)',overflow:'auto'},
   // The ordinary rich-block source button overlays its preview. A directly
@@ -405,67 +423,71 @@ const liveTheme = EditorView.theme({
     position:'static',display:'block',margin:'4px 0 0 auto',padding:'2px 6px',
     opacity:'0.72',fontSize:'11px',background:'transparent',borderColor:'transparent',
   },
-  '.cm-live-rich-block[data-table-editing=direct] th, .cm-live-rich-block[data-table-editing=direct] td': {cursor:'text'},
+  '.cm-live-rich-block[data-table-editing=direct] th, .cm-live-rich-block[data-table-editing=direct] td': {cursor:'text',minWidth:'3.5em'},
   '.cm-live-rich-block[data-table-editing=direct] td:focus, .cm-live-rich-block[data-table-editing=direct] th:focus': {
-    outline:'1px solid #9ba9bf',outlineOffset:'-1px'},
-  '.cm-live-cell-active': {background:'#fafbfc',outline:'1px solid #9ba9bf',outlineOffset:'-1px'},
+    outline:'1px solid var(--mds-focus)',outlineOffset:'-1px'},
+  '.cm-live-table-exit': {display:'block',margin:'4px auto',font:'inherit',fontSize:'13px',
+    background:'var(--mds-subtle)',color:'var(--mds-link)',border:'1px solid var(--mds-border)',
+    padding:'2px 12px',cursor:'pointer',borderRadius:'4px'},
+  '.cm-live-cell-size': {display:'block',minHeight:'1.62em',visibility:'hidden'},
+  '.cm-live-cell-active': {position:'relative',background:'var(--mds-subtle)',outline:'1px solid var(--mds-focus)',outlineOffset:'-1px'},
   '.cm-live-cell-input': {
-    boxSizing:'border-box',width:'100%',minWidth:'3em',maxWidth:'100%',font:'inherit',color:'inherit',
-    border:'1px solid #b9c2cd',borderRadius:'3px',padding:'3px 4px',background:'#fff',outline:'none',
+    position:'absolute',left:'2px',top:'4px',width:'calc(100% - 4px)',minWidth:0,font:'inherit',color:'var(--mds-input-fg)',
+    border:'1px solid var(--mds-border)',borderRadius:'3px',padding:'3px 4px',background:'var(--mds-input)',outline:'none',
   },
-  '.cm-live-cell-input:focus': {borderColor:'#8296af'},
-  '.cm-live-cell-error': {display:'block',color:'#a33d3d',fontSize:'12px',whiteSpace:'normal'},
+  '.cm-live-cell-input:focus': {borderColor:'var(--mds-focus)'},
+  '.cm-live-cell-error': {display:'block',paddingTop:'6px',color:'var(--mds-error)',fontSize:'12px',whiteSpace:'normal'},
   '.cm-live-cell-error[hidden]': {display:'none'},
 
   '.cm-live-inline-rich': {display:'inline',whiteSpace:'normal',cursor:'text'},
-  '.cm-live-inline-loading': {fontFamily:'monospace',background:'#f4f4f4',fontSize:'.9em'},
+  '.cm-live-inline-loading': {fontFamily:'monospace',background:'var(--mds-code)',fontSize:'.9em'},
   '.cm-live-inline-rich .cm-live-rich-content, .cm-live-inline-rich .cm-live-rich-content p': {
     display:'inline',width:'auto',padding:'0',margin:'0',containerType:'normal'},
   '.cm-live-inline-rich img': {maxWidth:'min(12em, 100%)',maxHeight:'8em',verticalAlign:'middle'},
 
   '.cm-live-inline-code': {
-    backgroundColor: '#f4f4f4',
+    backgroundColor: 'var(--mds-code)',
     borderRadius: '4px',
     padding: '0.06em 0.25em',
     fontSize: '0.9em',
-    fontFamily: '"Cascadia Code", Consolas, monospace',
-    color: '#353535',
+    fontFamily: 'var(--mds-mono)',
+    color: 'var(--mds-fg)',
   },
-  '.cm-live-bullet': { color: '#626262', paddingRight: '0.15em' },
-  '.cm-live-list-mark': { color: '#626262', fontVariantNumeric: 'tabular-nums' },
+  '.cm-live-bullet': { color: 'var(--mds-muted)', paddingRight: '0.15em' },
+  '.cm-live-list-mark': { color: 'var(--mds-muted)', fontVariantNumeric: 'tabular-nums' },
   // All complete top-level code bodies have the same geometry, focused or
   // not. The small header and footer are structural projection only.
   '.cm-line.cm-live-code-header, .cm-line.cm-live-code-header.cm-activeLine': {
-    background:'#f6f6f6', borderRadius:'6px 6px 0 0',padding:'3px 12px 0',
-    fontFamily:'system-ui,"Microsoft YaHei UI",sans-serif',fontSize:'12px',lineHeight:'1.8',color:'#747474',
+    background:'var(--mds-code)', borderRadius:'6px 6px 0 0',padding:'3px 12px 0',
+    fontFamily:'system-ui,"Microsoft YaHei UI",sans-serif',fontSize:'12px',lineHeight:'1.8',color:'var(--mds-muted)',
   },
   '.cm-line.cm-live-code-body, .cm-line.cm-live-code-body.cm-activeLine': {
-    background:'#f6f6f6',padding:'0 12px',fontFamily:'"Cascadia Code", Consolas, monospace',
+    background:'var(--mds-code)',padding:'0 12px',fontFamily:'var(--mds-mono)',
     fontSize:'0.9em',lineHeight:'1.65',
   },
   '.cm-line.cm-live-code-footer, .cm-line.cm-live-code-footer.cm-activeLine': {
-    background:'#f6f6f6',borderRadius:'0 0 6px 6px',padding:'0 12px',fontSize:'0px',lineHeight:'8px',minHeight:'8px',
+    background:'var(--mds-code)',borderRadius:'0 0 6px 6px',padding:'0 12px',fontSize:'0px',lineHeight:'8px',minHeight:'8px',
   },
   '.cm-line.cm-live-code-footer.cm-live-code-after, .cm-line.cm-live-code-footer.cm-live-code-after.cm-activeLine': {
-    background:'linear-gradient(#f6f6f6 0 8px,#fff 8px)',borderRadius:'0',padding:'8px 2px 0',
+    background:'linear-gradient(var(--mds-code) 0 8px,var(--mds-bg) 8px)',borderRadius:'0',padding:'8px 2px 0',
     fontSize:'16px',lineHeight:'1.7',
   },
   '.cm-line.cm-live-code-empty, .cm-line.cm-live-code-empty.cm-activeLine': {
-    background:'#f6f6f6',borderRadius:'0 0 6px 6px',padding:'0 12px 8px',
+    background:'var(--mds-code)',borderRadius:'0 0 6px 6px',padding:'0 12px 8px',
     fontSize:'0.9em',lineHeight:'1.65',
   },
-  '.cm-live-code-add-body': {font:'inherit',fontSize:'12px',color:'#777',background:'transparent',
+  '.cm-live-code-add-body': {font:'inherit',fontSize:'12px',color:'var(--mds-muted)',background:'transparent',
     border:'0',padding:'0',cursor:'pointer'},
-  '.cm-live-code-add-body:hover': {textDecoration:'underline',color:'#444'},
+  '.cm-live-code-add-body:hover': {textDecoration:'underline',color:'var(--mds-fg)'},
   '.cm-live-code-continue': {fontSize:'12px',fontFamily:'inherit',opacity:'0.75'},
   '.cm-live-code-language': {
     fontFamily:'system-ui,"Microsoft YaHei UI",sans-serif',fontSize:'12px',fontWeight:'500',
-    lineHeight:'inherit',color:'#747474',background:'transparent',border:'0',
+    lineHeight:'inherit',color:'var(--mds-muted)',background:'transparent',border:'0',
     borderRadius:'3px',padding:'0',maxWidth:'100%',textOverflow:'ellipsis',
     overflow:'hidden',whiteSpace:'nowrap',cursor:'pointer',verticalAlign:'baseline',
   },
-  '.cm-live-code-language:hover': {background:'transparent',color:'#494949',textDecoration:'underline'},
-  '.cm-live-raw-line': { fontFamily: '"Cascadia Code", Consolas, monospace', fontSize: '0.9em' },
+  '.cm-live-code-language:hover': {background:'transparent',color:'var(--mds-fg)',textDecoration:'underline'},
+  '.cm-live-raw-line': { fontFamily: 'var(--mds-mono)', fontSize: '0.9em' },
 });
 
 /** Mount via a Compartment. Removing it never alters source or history. */
